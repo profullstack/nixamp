@@ -336,3 +336,18 @@ test("movie night over HTTP: create, join, queue, yes/no, pick, nudge, watch, ra
     await admin.end();
   }
 });
+
+test("a slow nichedb answers the person in time, and the search lands in the cache for the next ask", async () => {
+  const { searchScreen } = await import("../src/movie-night.ts");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const fetcher = (async () => {
+    await gate;
+    return new Response(JSON.stringify({ items: [{ id: 9, title: "Slow Film", data: { year: 2020, imdbId: "tt0000009" } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  await assert.rejects(searchScreen("slow film", { fetcher, timeoutMs: 20 }), /nichedb is slow/);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const hits = await searchScreen("slow film", { fetcher: (async () => { throw new Error("not asked again"); }) as unknown as typeof fetch });
+  assert.equal(hits[0]?.title, "Slow Film");
+});
