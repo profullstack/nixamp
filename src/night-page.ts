@@ -285,6 +285,18 @@ const SCRIPT = `
 
 export const NIGHT_CSP = ["default-src 'none'", `script-src ${hash(SCRIPT)}`, `style-src ${hash(STYLE)}`, "img-src 'self' https:", "connect-src 'self'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"].join("; ");
 
+/**
+ * The CSP for the page as sent: every inline <script> and <style> in it by
+ * hash, so the shared Profullstack footer (its own style, and the script of
+ * its subscribe form) runs beside the app and nothing else inline does.
+ */
+export function nightCsp(page: string): string {
+  const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => hash(m[1]!));
+  const styles = [...page.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => hash(m[1]!));
+  return ["default-src 'none'", `script-src ${[...new Set(scripts)].join(" ") || "'none'"}`, `style-src ${[...new Set(styles)].join(" ") || "'none'"}`,
+    "img-src 'self' https: data:", "connect-src 'self' https:", "form-action 'self' https:", "base-uri 'none'", "frame-ancestors 'none'"].join("; ");
+}
+
 export function nightPage(options: { signedIn: boolean; join: string; invite: { name: string; members: number } | null }): string {
   const redirect = encodeURIComponent(options.join ? `/night/join/${options.join}` : "/night");
   const invite = options.join

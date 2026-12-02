@@ -9,7 +9,7 @@ import {
 import { NIGHT_TOOLS } from "../src/night-mcp.ts";
 import { unannotated } from "../src/mcp-annotations.ts";
 import { isNightPath } from "../src/night-routes.ts";
-import { nightPage, NIGHT_CSP } from "../src/night-page.ts";
+import { nightCsp, nightPage, NIGHT_CSP } from "../src/night-page.ts";
 import { Accounts } from "../src/accounts.ts";
 import { Handles } from "../src/handles.ts";
 import { createServer, EmptyEngine } from "../src/server.ts";
@@ -198,6 +198,11 @@ test("the page carries its script and style by hash, and signed out it asks to s
   assert.doesNotMatch(out, / on[a-z]+="/);
   const invited = nightPage({ signedIn: false, join: "abc23def45", invite: { name: "<Friday>", members: 3 } });
   assert.match(invited, /You are invited to &lt;Friday&gt;/);
+  // The shared footer brings its own style and script: both are allowed by hash, nothing else is.
+  const footed = out.replace("</body>", "<footer><style>.f{}</style><script>void 0</script></footer></body>");
+  const csp = nightCsp(footed);
+  assert.equal(csp.match(/sha256-/g)?.length, 4);
+  assert.match(csp, /default-src 'none'/);
 });
 
 // ------------------------------------------------------------ the whole thing, over HTTP, on PostgreSQL
