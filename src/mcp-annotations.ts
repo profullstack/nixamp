@@ -77,6 +77,17 @@ const HINTS: Record<string, Hints> = {
   class_end: { title: "End a class", r: false, d: true, o: false },
   class_delete: { title: "Delete a class", r: false, d: true, o: false },
   classes_check: { title: "Check my live classes", r: true, d: false, o: false },
+  // movie nights on nixamp.com (night-mcp.ts)
+  night_cinemas: { title: "List my movie night groups", r: true, d: false, o: false },
+  night_tonight: { title: "Show a movie night", r: true, d: false, o: false },
+  night_create: { title: "Start a movie night group", r: false, d: false, o: false },
+  night_join: { title: "Join a movie night group", r: false, d: false, o: false },
+  night_search: { title: "Search films and shows", r: true, d: false, o: true },
+  night_add: { title: "Add a title to the queue", r: false, d: false, o: true },
+  night_pick: { title: "Pin tonight's pick", r: false, d: false, o: false },
+  night_vote: { title: "Vote yes or no on a title", r: false, d: false, o: false },
+  night_watched: { title: "Log a movie night", r: false, d: false, o: false },
+  night_numbers: { title: "Movie night numbers", r: true, d: false, o: false },
 };
 
 /** Tool names with no entry, for the test that keeps the table complete. */

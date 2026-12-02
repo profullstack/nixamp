@@ -11,6 +11,7 @@ import { USAGE as STATION_USAGE } from "./station-usage.ts";
 import { LIBRARY_COMMANDS, LIBRARY_USAGE } from "./library-usage.ts";
 import { MUSIC_USAGE } from "./music-cli.ts";
 import { SCHOOL_USAGE } from "./school-cli.ts";
+import { NIGHT_USAGE } from "./night-cli.ts";
 import { createApp, themes, type BrailleCanvas, type Container, type KeyEvent, type Theme } from "@profullstack/hqtui";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
@@ -241,6 +242,7 @@ keeps serving its browser remote. One per user.
   nixamp station  make a folder into a station others can join (see: nixamp station help)
   nixamp music    the AI label's songs as files: catalog, buy (10¢, $1, $2), what you bought (nixamp music help)
   nixamp school   classes on backtoschool.help: teach a station live, check, prune (nixamp school help)
+  nixamp night    movie night with friends: shared queue, weekly pick, ratings, numbers (nixamp night help)
 
 From inside the player, d hands the music to a daemon without stopping it.
 `,
@@ -407,6 +409,7 @@ export function helpFor(topic: string | undefined): string {
   if (topic === "library") return LIBRARY_USAGE;
   if (topic === "music") return MUSIC_USAGE;
   if (topic === "school") return SCHOOL_USAGE;
+  if (topic === "night") return NIGHT_USAGE;
   return (topic ? TOPICS[topic] : undefined) ?? HELP;
 }
 
@@ -569,6 +572,11 @@ export async function main(): Promise<void> {
   if (first === "music") {
     const { music } = await import("./music-cli.ts");
     process.exitCode = await music(rest);
+    return;
+  }
+  if (first === "night" || first === "movie-night") {
+    const { night } = await import("./night-cli.ts");
+    process.exitCode = await night(rest);
     return;
   }
   if (first === "school" || first === "class" || first === "classes") {

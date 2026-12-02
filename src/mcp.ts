@@ -34,6 +34,7 @@ import { STATION_TOOLS, callStationTool, isStationTool, type StationToolOptions 
 import { PUBLIC_TOOLS, callPublicTool, isPublicTool, type PublicToolOptions } from "./directory-mcp.ts";
 import { LIBRARY_TOOLS, callLibraryTool, isLibraryTool } from "./library-mcp.ts";
 import { SCHOOL_TOOLS, callSchoolTool, isSchoolTool } from "./school-mcp.ts";
+import { NIGHT_TOOLS, callNightTool, isNightTool } from "./night-mcp.ts";
 import { toolsListResult } from "./mcp-annotations.ts";
 
 export const PROTOCOL_VERSION = "2025-06-18";
@@ -274,6 +275,7 @@ export const TOOLS: ToolDefinition[] = [
   ...(PUBLIC_TOOLS as unknown as ToolDefinition[]),
   ...LIBRARY_TOOLS,
   ...SCHOOL_TOOLS,
+  ...(NIGHT_TOOLS as unknown as ToolDefinition[]),
 ];
 
 interface TrollboxLine {
@@ -369,6 +371,13 @@ export async function callTool(name: string, args: Record<string, unknown>, opti
     } catch (error) {
       return failed((error as Error).message);
     }
+  }
+  // Movie nights on nixamp.com: the same token, the same API as the page.
+  if (isNightTool(name)) {
+    return callNightTool(name, args, {
+      ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+      ...(options.session ? { site: options.session.site, token: options.session.token } : {}),
+    });
   }
   // backtoschool.help classes: the same token, sent to the school's host.
   if (isSchoolTool(name)) {
