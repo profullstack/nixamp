@@ -459,14 +459,12 @@ export async function searchScreen(query: string, options: { site?: string; fetc
   const key = q.toLowerCase();
   const had = searched.get(key);
   if (had && Date.now() - had.at < SEARCH_TTL_MS) return had.hits;
-  const running = inflight.get(key);
-  if (running) return running;
   const site = (options.site ?? process.env["NIXAMP_NICHEDB"] ?? "https://nichedb.dev").replace(/\/+$/, "");
   const params = new URLSearchParams({ q, collection: "screen", kind: "title", limit: "24" });
-  const work = (async () => {
+  const work = inflight.get(key) ?? (async () => {
     let response: Response;
     try {
-      response = await (options.fetcher ?? fetch)(`${site}/api/v1/match?${params}`, { signal: AbortSignal.timeout(options.timeoutMs ?? 30_000), headers: { "user-agent": "nixamp.com movie night" } });
+      response = await (options.fetcher ?? fetch)(`${site}/api/v1/match?${params}`, { signal: AbortSignal.timeout(90_000), headers: { "user-agent": "nixamp.com movie night" } });
     } catch {
       throw new NightError("nichedb did not answer in time; try again, or add it by name", 504);
     }
@@ -478,7 +476,13 @@ export async function searchScreen(query: string, options: { site?: string; fetc
     return hits;
   })().finally(() => inflight.delete(key));
   inflight.set(key, work);
-  return work;
+  work.catch(() => undefined);
+  // The person waits so long; the search carries on behind and is kept, so asking again is instant.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new NightError("nichedb is slow right now; try again in a moment, or add it by name", 504)), options.timeoutMs ?? 25_000);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 // ---------------------------------------------------------------- the store

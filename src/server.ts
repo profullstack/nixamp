@@ -3597,6 +3597,7 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
           },
         } : {}),
         ads: guideAds(),
+        footer: (html: string) => (requestHost === "nixamp.com" ? withUniversalFooter(html) : html),
       })) return;
     }
 

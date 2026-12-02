@@ -32,7 +32,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MovieNights, NightError, searchScreen, view, type ScreenHit } from "./movie-night.ts";
-import { nightPage, NIGHT_CSP } from "./night-page.ts";
+import { nightCsp, nightPage } from "./night-page.ts";
 import type { Notification } from "./notify.ts";
 import { adCsp, withPageAd, type GuideAds } from "./station-guide.ts";
 
@@ -58,6 +58,8 @@ export interface NightRoutesContext {
   watchTogether?: (ownerId: string, title: string, playUrl: string) => Promise<{ room: string; play: string }>;
   search?: (query: string) => Promise<ScreenHit[]>;
   ads?: GuideAds;
+  /** The shared Profullstack footer (and webring row), as every nixamp.com page has it. */
+  footer?: (html: string) => string;
   now?: () => number;
 }
 
@@ -88,9 +90,9 @@ export async function handleNightRoutes(request: IncomingMessage, response: Serv
     const invite = join ? await ctx.nights.preview(join).catch(() => null) : null;
     // Signed out, this is an inner page like any other: one text link. Signed in, none.
     const ads = me ? {} : ctx.ads ?? {};
-    const page = withPageAd(nightPage({ signedIn: Boolean(me), join, invite: invite ? { name: invite.name, members: invite.members } : null }), ads);
+    const page = (ctx.footer ?? ((html: string) => html))(withPageAd(nightPage({ signedIn: Boolean(me), join, invite: invite ? { name: invite.name, members: invite.members } : null }), ads));
     response.writeHead(join && !invite ? 404 : 200, {
-      "content-type": "text/html; charset=utf-8", "content-security-policy": adCsp(NIGHT_CSP, ads), "cache-control": "no-store",
+      "content-type": "text/html; charset=utf-8", "content-security-policy": adCsp(nightCsp(page), ads), "cache-control": "no-store",
       "referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
     });
     response.end(method === "HEAD" ? undefined : page);

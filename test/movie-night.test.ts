@@ -9,7 +9,7 @@ import {
 import { NIGHT_TOOLS } from "../src/night-mcp.ts";
 import { unannotated } from "../src/mcp-annotations.ts";
 import { isNightPath } from "../src/night-routes.ts";
-import { nightPage, NIGHT_CSP } from "../src/night-page.ts";
+import { nightCsp, nightPage, NIGHT_CSP } from "../src/night-page.ts";
 import { Accounts } from "../src/accounts.ts";
 import { Handles } from "../src/handles.ts";
 import { createServer, EmptyEngine } from "../src/server.ts";
@@ -198,6 +198,11 @@ test("the page carries its script and style by hash, and signed out it asks to s
   assert.doesNotMatch(out, / on[a-z]+="/);
   const invited = nightPage({ signedIn: false, join: "abc23def45", invite: { name: "<Friday>", members: 3 } });
   assert.match(invited, /You are invited to &lt;Friday&gt;/);
+  // The shared footer brings its own style and script: both are allowed by hash, nothing else is.
+  const footed = out.replace("</body>", "<footer><style>.f{}</style><script>void 0</script></footer></body>");
+  const csp = nightCsp(footed);
+  assert.equal(csp.match(/sha256-/g)?.length, 4);
+  assert.match(csp, /default-src 'none'/);
 });
 
 // ------------------------------------------------------------ the whole thing, over HTTP, on PostgreSQL
@@ -330,4 +335,19 @@ test("movie night over HTTP: create, join, queue, yes/no, pick, nudge, watch, ra
     await admin.query(`DROP SCHEMA ${schema} CASCADE`);
     await admin.end();
   }
+});
+
+test("a slow nichedb answers the person in time, and the search lands in the cache for the next ask", async () => {
+  const { searchScreen } = await import("../src/movie-night.ts");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const fetcher = (async () => {
+    await gate;
+    return new Response(JSON.stringify({ items: [{ id: 9, title: "Slow Film", data: { year: 2020, imdbId: "tt0000009" } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  await assert.rejects(searchScreen("slow film", { fetcher, timeoutMs: 20 }), /nichedb is slow/);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const hits = await searchScreen("slow film", { fetcher: (async () => { throw new Error("not asked again"); }) as unknown as typeof fetch });
+  assert.equal(hits[0]?.title, "Slow Film");
 });
