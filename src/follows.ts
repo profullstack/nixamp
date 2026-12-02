@@ -241,6 +241,41 @@ export class Follows {
     };
   }
 
+  /** These accounts, by every way they asked to be told: a movie night's nudge or invite, not a follow. */
+  async reachable(accountIds: string[]): Promise<Reachable[]> {
+    const wanted = [...new Set(accountIds.filter(Boolean))];
+    if (wanted.length === 0) return [];
+    await this.ensure();
+    const { rows } = await this.db.query(
+      `SELECT u.id                              AS account_id,
+              COALESCE(u.email, '')             AS email,
+              COALESCE(p.phone, '')             AS phone,
+              COALESCE(p.want_email, TRUE)      AS want_email,
+              COALESCE(p.want_sms, FALSE)       AS want_sms,
+              COALESCE(p.want_web, TRUE)        AS want_web,
+              COALESCE(
+                json_agg(json_build_object('endpoint', s.endpoint, 'p256dh', s.p256dh, 'auth', s.auth))
+                  FILTER (WHERE s.endpoint IS NOT NULL),
+                '[]'
+              )                                 AS push
+         FROM users u
+         LEFT JOIN notify_prefs p       ON p.account_id = u.id
+         LEFT JOIN push_subscriptions s ON s.account_id = u.id
+        WHERE u.id = ANY($1)
+        GROUP BY u.id, u.email, p.phone, p.want_email, p.want_sms, p.want_web`,
+      [wanted],
+    );
+    return rows.map((r) => ({
+      accountId: String(r["account_id"] ?? ""),
+      email: String(r["email"] ?? ""),
+      phone: String(r["phone"] ?? ""),
+      wantsEmail: r["want_email"] !== false,
+      wantsSms: r["want_sms"] === true,
+      wantsWeb: r["want_web"] !== false,
+      push: readPush(r["push"]),
+    }));
+  }
+
   /**
    * Everyone following this broadcaster, and every way to reach them.
    *

@@ -144,6 +144,7 @@ export function llmsTxt(site: string): string {
 ## Web app (PWA)
 - ${site}/ : the player and remote, installable
 - ${site}/music : AI music, live and on demand, installable on its own
+- ${site}/night : Movie Night, a shared queue, weekly pick, ratings and numbers for 2-8 friends (CLI: nixamp night; MCP: night_* tools)
 
 ## CLI
 - Install: curl -fsSL ${site}/install.sh | sh
@@ -169,6 +170,7 @@ export function llmsTxt(site: string): string {
 - GET /api/v1/guide/vods : films and shows on demand
 - GET /api/directory : every nixamp server that is broadcasting
 - GET /api/v1/auth/me : who the bearer token is
+- GET /api/v1/night/cinemas : your movie night groups; GET /api/v1/night/cinemas/{id} : one, every tab (signed in)
 - POST /api/v1/auth/device/code : sign a CLI or agent in from a browser
 
 ## Desktop app
@@ -218,6 +220,15 @@ export function openapiDocument(site: string, version: string): Record<string, u
       "/api/v1/follows": { get: route("Who you follow", ["social"], true) },
       "/api/v1/favorites": { get: route("Your favourite stations", ["social"], true) },
       "/api/v1/servers": { get: route("Your nixamp servers", ["servers"], true) },
+      "/api/v1/night/search": { get: route("Films and shows to queue for movie night (nichedb)", ["night"], true) },
+      "/api/v1/night/cinemas": { get: route("Your movie night groups", ["night"], true), post: route("Start a movie night group", ["night"], true) },
+      "/api/v1/night/cinemas/{id}": { get: route("A movie night group: tonight, queue, vault, nights, numbers", ["night"], true), patch: route("Change its night or jot a note on the pick", ["night"], true), delete: route("Delete it (owner)", ["night"], true) },
+      "/api/v1/night/cinemas/{id}/titles": { post: route("Add a title to the shared queue", ["night"], true) },
+      "/api/v1/night/cinemas/{id}/pick": { post: route("Pin a queued title for movie night", ["night"], true) },
+      "/api/v1/night/cinemas/{id}/votes": { post: route("Yes or no on a queued title", ["night"], true) },
+      "/api/v1/night/cinemas/{id}/nights": { post: route("Log a movie night", ["night"], true) },
+      "/api/v1/night/cinemas/{id}/numbers": { get: route("Hours, streaks, genres, ratings, year in review", ["night"], true) },
+      "/api/v1/night/join": { post: route("Join a movie night group with its invite code", ["night"], true) },
       "/mcp/public": { post: route("MCP (streamable HTTP, JSON-RPC): the public station tools", ["mcp"]) },
       "/mcp": { post: route("MCP (streamable HTTP, JSON-RPC): every tool, as the bearer", ["mcp"], true) },
     },

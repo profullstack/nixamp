@@ -93,6 +93,8 @@ import { KnownServers } from "./known-servers.ts";
 import { handleStoreRoutes, isStorePath } from "./store-routes.ts";
 import { MusicLicenses } from "./music-license.ts";
 import { handleLicenseRoutes, isLicensePath } from "./license-routes.ts";
+import { MovieNights } from "./movie-night.ts";
+import { handleNightRoutes, isNightPath } from "./night-routes.ts";
 import { AiRadio } from "./ai-radio.ts";
 import { ListenerShares } from "./listener-shares.ts";
 import { DurationProbe, HolderStore, TagReader, factsFor } from "./track-facts.ts";
@@ -126,7 +128,7 @@ import {
 } from "./links.ts";
 import { CALL_IN_NUMBER, OPT_IN_PATH, optInPage } from "./optin.ts";
 import pg from "pg";
-import { Follows, phoneFrom } from "./follows.ts";
+import { Follows, phoneFrom, type Reachable } from "./follows.ts";
 import { Favorites, favoriteUrl } from "./favorites.ts";
 import { SettingsSync, SETTINGS_BODY_LIMIT } from "./settings-sync.ts";
 import { Catalogs, shownCatalog, shownEntry } from "./catalogs.ts";
@@ -1988,6 +1990,10 @@ export interface HandlerOptions {
   musicStore?: MusicStore;
   /** Licences to use that music in games, apps and videos, nixamp.com only (music-license.ts). */
   musicLicenses?: MusicLicenses;
+  /** nixamp.com/night: shared movie nights for 2-8 accounts (movie-night.ts). */
+  movieNights?: MovieNights;
+  /** Tell one account something on whatever it asked to be told on (a nudge, an invite). */
+  nightNotify?: (accountId: string, note: Notification) => void;
   /** nixamp.com/music: every server's label in one app (music-hub.ts). */
   music?: { hub: MusicHub; released: (request: IncomingMessage, body: Record<string, unknown>) => Promise<{ status: number; body: unknown }>; veo?: (request: IncomingMessage) => Promise<{ status: number; body: unknown; video?: Buffer }> };
   sharedTranslations?: SharedTranslations;
@@ -2930,6 +2936,8 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
       // The music store: its pages, checkout, receipts and grants (nixamp.com).
       !(isStorePath(path) && Boolean(options.musicStore)) &&
       !(isLicensePath(path) && Boolean(options.musicLicenses)) &&
+      // Movie nights: signed in by session or token, a cinema is its members' (movie-night.ts).
+      !(isNightPath(path) && Boolean(options.movieNights)) &&
       // nixamp.com/music: the app and its catalogue, for anybody.
       !(isMusicPath(path) && Boolean(options.music)) &&
       !(/^\/radio\/(artist|album)\//.test(path) && Boolean(options.music)) &&
@@ -3564,6 +3572,31 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
         readBody,
         serverId,
         site: (process.env["NIXAMP_SITE"] || "https://nixamp.com").replace(/\/+$/, ""),
+      })) return;
+    }
+
+    if (options.movieNights && isNightPath(path)) {
+      const accounts = options.accounts;
+      const events = options.events;
+      const nightSite = (process.env["NIXAMP_SITE"] || "https://nixamp.com").replace(/\/+$/, "");
+      if (await handleNightRoutes(request, response, path, url, {
+        nights: options.movieNights,
+        account: async () => (accounts ? await accounts.whoIs(tokenFrom(request.headers)) : null),
+        ...(options.handles ? { handles: options.handles } : {}),
+        fallbackHandle,
+        json,
+        readBody,
+        site: nightSite,
+        ...(options.nightNotify ? { notify: options.nightNotify } : {}),
+        // A room for the group, playing a link one of them has the right to play: an unlisted live with chat.
+        ...(events ? {
+          watchTogether: async (ownerId: string, title: string, playUrl: string) => {
+            const made = await events.create(ownerId, { title, broadcastUrl: playUrl, visibility: "unlisted", chatEnabled: true, kind: "talk" });
+            const live = await events.transition(made.id, ownerId, "live", made.version);
+            return { room: `${nightSite}/live/${encodeURIComponent(live.slug)}`, play: live.broadcastUrl ?? playUrl };
+          },
+        } : {}),
+        ads: guideAds(),
       })) return;
     }
 
@@ -8265,6 +8298,8 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
     serverId,
     log: (line) => console.log(line),
   }) : undefined;
+  // nixamp.com/night: shared movie nights (movie-night.ts). Only where the accounts are.
+  const movieNights = pool && accounts ? new MovieNights(pool) : undefined;
   /**
    * A server says an album (or song) of its label landed: its artist's
    * followers are told. Only the account that owns a listed server may say
@@ -8485,6 +8520,7 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
           { path: "/api/v1/oauth/token", limit: 30, credential: false },
           { path: "/api/v1/oauth/", limit: 60, credential: false },
           { path: "/api/v1/watch-parties", limit: 60 },
+          { path: "/api/v1/night", limit: 120 },
           { path: "/api/health", open: true },
           { path: "/api/directory", limit: 120 },
         ],
@@ -8523,8 +8559,16 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
   /** Everyone following `followed` (an account, or `artist:<slug>`), by every way they asked to be told. */
   const tellAudienceOf = (followed: string, note: Notification): void => {
     if (follows === undefined) return;
-    void follows
-      .audience(followed)
+    deliver(follows.audience(followed), note);
+  };
+  /** Particular accounts (a movie night's nudge, invite or "it is starting"), the same ways. */
+  const tellAccounts = (accountIds: string[], note: Notification): void => {
+    if (follows === undefined) return;
+    deliver(follows.reachable(accountIds), note);
+  };
+  const deliver = (audience: Promise<Reachable[]>, note: Notification): void => {
+    if (follows === undefined) return;
+    void audience
       .then((audience) =>
         notifyAll(audience, note, {
           ...(process.env["RESEND_API_KEY"]
@@ -8930,6 +8974,7 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
     ...(supportMonthly ? { supportSubscriptions: supportMonthly } : {}),
     ...(musicStore ? { musicStore } : {}),
     ...(musicLicenses ? { musicLicenses } : {}),
+    ...(movieNights ? { movieNights, nightNotify: (accountId: string, note: Notification) => tellAccounts([accountId], note) } : {}),
     ...(musicHub ? { music: { hub: musicHub, released: musicReleased, veo: musicVeo } } : {}),
     ...(process.env["COINPAY_WEBHOOK_SECRET"] ? { coinpayWebhookSecret: process.env["COINPAY_WEBHOOK_SECRET"] } : {}),
     ...(sharedTranslations ? { sharedTranslations } : {}),
