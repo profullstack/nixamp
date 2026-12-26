@@ -2,9 +2,10 @@
  * One question to a language model, one JSON answer.
  *
  * AI radio asks for small things: a title and a prompt for the next track, a
- * genre and a verdict for a shared file. Whichever model has a key answers --
- * c0mpute, then Gemini, then OpenAI, then Anthropic -- and when none has, the
- * caller is told so and does without (a rule of its own, or a person). The
+ * genre and a verdict for a shared file. With a c0mpute key, c0mpute answers and
+ * nothing else is ever asked. A station owner without one can bring their own
+ * Gemini, OpenAI-compatible or Anthropic key. With no key at all the caller is
+ * told so and does without (a rule of its own, or a person). The
  * answer is parsed and handed back as an object; a model that rambles round
  * its JSON is read for the first object in what it said.
  */
@@ -97,7 +98,7 @@ export function hasModel(env: Record<string, string | undefined> = process.env):
  */
 export const C0MPUTE_MIN_WAIT_MS = 120_000;
 
-/** c0mpute alone: the fallbacks are this file's own chain, not the package's. */
+/** c0mpute alone: no paid model stands behind it. */
 export function c0mputeRouter(key: string, options: { env?: Record<string, string | undefined>; fetcher?: typeof fetch; concurrency?: number } = {}): AiRouter {
   return createAiProviders({
     env: { ...(options.env ?? process.env), C0MPUTE_API_KEY: key },
@@ -157,20 +158,23 @@ export async function askJson(options: AskOptions): Promise<Answer> {
   const gemini = aiKey("GEMINI_API_KEY", env);
   const openai = aiKey("OPENAI_API_KEY", env);
   const anthropic = aiKey("ANTHROPIC_API_KEY", env);
-  // Each model with a key, in turn: one that refuses this server (Gemini
+  // c0mpute's failure is the caller's to handle: a paid model never stands in for it.
+  if (c0mpute) {
+    return askC0mpute(
+      options.fetcher ? c0mputeRouter(c0mpute, { env, fetcher: options.fetcher }) : sharedRouter(c0mpute, env),
+      {
+        system: `${options.system}\nAnswer with one JSON object and nothing else.`,
+        user: options.prompt,
+        maxTokens: options.maxTokens ?? 1024,
+        timeoutMs: Math.max(options.timeoutMs ?? 0, C0MPUTE_MIN_WAIT_MS),
+      },
+      firstObject,
+    );
+  }
+  // The station owner's own keys, in turn: one that refuses this server (Gemini
   // answers 400 "User location is not supported" from some networks) or is
   // down is not a reason to go without when another can answer.
   const tries: Array<() => Promise<Answer>> = [];
-  if (c0mpute) tries.push(() => askC0mpute(
-    options.fetcher ? c0mputeRouter(c0mpute, { env, fetcher: options.fetcher }) : sharedRouter(c0mpute, env),
-    {
-      system: `${options.system}\nAnswer with one JSON object and nothing else.`,
-      user: options.prompt,
-      maxTokens: options.maxTokens ?? 1024,
-      timeoutMs: Math.max(options.timeoutMs ?? 0, C0MPUTE_MIN_WAIT_MS),
-    },
-    firstObject,
-  ));
   if (gemini) tries.push(async () => {
     const model = env["NIXAMP_GEMINI_MODEL"] || "gemini-flash-latest";
     const response = await send(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {

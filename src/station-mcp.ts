@@ -124,7 +124,7 @@ export const STATION_TOOLS = [
         albumsPerDay: { type: "integer", description: "After the first sweep: new albums a day, by a random artist or a newly invented one." },
         newArtistChance: { type: "number", description: "0-1: how often the day's album is by a new artist." },
         resetDay: { type: "integer", description: "Day of the month (1-28) the budget renews: the music provider's billing day." },
-        veo: { type: "boolean", description: "Each album's single gets filmed Veo shots of the band (nixamp.com's monthly Veo cap applies)." },
+        veo: { type: "boolean", description: "Each album's single gets filmed Veo shots of the band (unavailable on nixamp.com since 2026-12: albums get their other video)." },
         veoShots: { type: "integer", description: "8 s Veo shots of the band per single (1-8); nobody sings in them." },
         lipsyncShots: { type: "integer", description: "Close-ups of the singer per single, lip-synced to the song on nixamp.com (0-4; 0 = the band only)." },
         storyShots: { type: "integer", description: "Cinematic story scenes per single, a short film from the song's words, nobody singing (0-8)." },
