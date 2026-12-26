@@ -50,7 +50,7 @@ export const USAGE = `nixamp station — make a collection into a station
                               [--per-day 1] [--new-artists 0.25]   after the first sweep: albums a day, share by new artists
                               [--videos|--no-videos]   a music video per song and a TV station of them
                               [--reset-day 21]   the day the monthly budget renews (the provider's billing day)
-                              [--veo|--no-veo] [--veo-shots 4]   filmed Veo shots of the band in each album's single (nixamp.com caps the month)
+                              [--veo|--no-veo] [--veo-shots 4]   filmed Veo shots of the band in each album's single (unavailable on nixamp.com since 2026-12)
   nixamp station label adopt [--keys FILE] [--off]   albums already in the label's folder (copied from another
                                              server) back on the label; FILE keeps old keys: {"artists": {NAME: KEY},
                                              "albums": {"ARTISTKEY/TITLE": KEY}}

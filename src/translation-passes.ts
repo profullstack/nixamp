@@ -21,7 +21,7 @@ const number = (name: string, fallback: number): number => {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 };
 export const AI_RATES: Readonly<Record<AiKind, { usd: number; per: string }>> = {
-  // Veo 3.1 Fast and fal.ai lip sync, per second of video: what veo-studio.ts already budgets with.
+  // Veo 3.1 Fast and fal.ai lip sync, per second of video: no longer offered; kept so old charges still read.
   video: { usd: number("NIXAMP_VEO_USD_PER_SECOND", 0.15), per: "second" },
   lipsync: { usd: number("NIXAMP_LIPSYNC_USD_PER_SECOND", 0.1), per: "second" },
   // A chat line read aloud on the party line: the ElevenLabs Flash rate, per character.

@@ -190,7 +190,7 @@ test("an OpenAI-compatible endpoint stands in for OpenAI", async () => {
   assert.deepEqual(answer.value, { title: "T", prompt: "P" });
 });
 
-test("c0mpute answers first, and a chain falls through it to the keys behind it", async () => {
+test("with a c0mpute key nothing else is ever asked, not even when c0mpute is down", async () => {
   const { askJson, hasModel } = await import("../src/ai-text.ts");
   const asked: string[] = [];
   const up = (async (url: string | URL | Request) => {
@@ -203,10 +203,11 @@ test("c0mpute answers first, and a chain falls through it to the keys behind it"
   assert.ok(asked.every((url) => url.includes("infernetprotocol.com")));
 
   const down = (async (url: string | URL | Request) => {
-    if (String(url).includes("infernetprotocol.com")) return new Response("{}", { status: 503 });
-    return Response.json({ candidates: [{ content: { parts: [{ text: "{\"from\": \"gemini\"}" }] } }] });
+    asked.push(String(url));
+    return new Response("{}", { status: 503 });
   }) as typeof fetch;
-  assert.deepEqual((await askJson({ system: "s", prompt: "p", fetcher: down, env })).value, { from: "gemini" });
+  await assert.rejects(askJson({ system: "s", prompt: "p", fetcher: down, env }));
+  assert.ok(asked.every((url) => url.includes("infernetprotocol.com")));
 
   assert.equal(hasModel({ C0MPUTE_API_KEY: "ik", NIXAMP_TEST: "1" }), true);
   assert.equal(hasModel({ C0MPUTE_API_KEY: "ik", C0MPUTE_DISABLED: "1" }), false);

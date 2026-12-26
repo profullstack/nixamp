@@ -45,7 +45,7 @@
     "pack:cli": "bun scripts/pack-cli.ts"
   },
   "dependencies": {
-    "@profullstack/ai-providers": "0.1.2",
+    "@profullstack/ai-providers": "0.3.3",
     "@profullstack/auth-system": "^0.8.3",
     "@profullstack/footer": "latest",
     "@profullstack/group-call": "^0.1.0",

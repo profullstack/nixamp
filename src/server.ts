@@ -88,7 +88,6 @@ import { AiLabel, VeoUnavailable } from "./ai-label.ts";
 import { buyLink, handleLabelRoutes, isPublicLabelPath } from "./label-routes.ts";
 import { GrantVerifier, MusicStore, PRICES } from "./music-store.ts";
 import { handleMusicRoutes, isMusicPath, MusicHub, musicPageFor, parseMirrors, parseMoved, serverId } from "./music-hub.ts";
-import { fileLedger, pgLedger, VeoBudgetError, VeoStudio } from "./veo-studio.ts";
 import { KnownServers } from "./known-servers.ts";
 import { handleStoreRoutes, isStorePath } from "./store-routes.ts";
 import { MusicLicenses } from "./music-license.ts";
@@ -8266,7 +8265,7 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
   const jwtSecret = process.env["NIXAMP_JWT_SECRET"] ?? "";
   // The servers whose music nixamp.com sells and plays: the directory and the guide's peers.
   // Remembered in Postgres too, so the catalogue and owners are there the moment a deploy restarts us.
-  const knownServers = options.directory && pool ? new KnownServers(pool as unknown as import("./veo-studio.ts").Queryable) : undefined;
+  const knownServers = options.directory && pool ? new KnownServers(pool as unknown as import("./known-servers.ts").Queryable) : undefined;
   const listedServers = (): Array<{ base: string; ownerId: string }> =>
     directory ? directory.list().map((one) => ({ base: peerBase(one.url), ownerId: one.ownerId ?? "" })).filter((one) => one.base) : [];
   if (knownServers) {
@@ -8306,73 +8305,11 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
    * followers are told. Only the account that owns a listed server may say
    * so, only for an artist that server's catalogue has, once per release.
    */
-  // Veo shots for label music videos, under a monthly dollar cap (veo-studio.ts). nixamp.com only.
-  const veoStudio = options.directory && process.env["NIXAMP_VEO_API_KEY"] ? new VeoStudio({
-    key: process.env["NIXAMP_VEO_API_KEY"],
-    // The month's spend in Postgres: a deploy recreates the container, and a file there would forget it.
-    ledger: pool ? pgLedger(pool as unknown as import("./veo-studio.ts").Queryable) : fileLedger(VeoStudio.fileFor(stateDir(), options.port)),
-    monthlyUsd: Number(process.env["NIXAMP_VEO_MONTHLY_USD"] ?? 50),
-    usdPerSecond: Number(process.env["NIXAMP_VEO_USD_PER_SECOND"] ?? 0.15),
-    ...(process.env["FAL_KEY"] ? { falKey: process.env["FAL_KEY"] } : {}),
-    lipsyncUsdPerSecond: Number(process.env["NIXAMP_LIPSYNC_USD_PER_SECOND"] ?? 0.1),
-  }) : undefined;
-  /** The signed-in account owns a server listed in the directory at this base. */
-  const ownsListed = async (request: IncomingMessage, base: string): Promise<boolean> => {
-    const me = accounts ? await accounts.whoIs(tokenFrom(request.headers)).catch(() => null) : null;
-    if (!me || !base) return false;
-    const listed = listedServers();
-    // A server listed now answers for itself; one not (yet) back since a restart, by who last owned it.
-    if (listed.some((one) => one.base === base)) return listed.some((one) => one.base === base && one.ownerId === me.id);
-    return Boolean(knownServers?.list().some((one) => one.base === base && one.ownerId === me.id));
-  };
-  const musicVeo = async (request: IncomingMessage): Promise<{ status: number; body: unknown; video?: Buffer }> => {
-    if (!veoStudio) return { status: 404, body: { error: "Veo is not set up here" } };
-    const base = peerBase(String(request.headers["x-nixamp-server"] ?? ""));
-    if (!(await ownsListed(request, base))) return { status: 403, body: { error: "only the owner of a listed server" } };
-    if (request.method === "GET") return { status: 200, body: await veoStudio.status() };
-    // Pay as you go from the caller's AI credit, per second made; the admin is never charged.
-    const payer = accounts ? (await accounts.whoIs(tokenFrom(request.headers)).catch(() => null))?.id ?? "" : "";
-    const paid = <T>(kind: AiKind, seconds: number, work: () => Promise<T>): Promise<T> => {
-      if (translationPasses) return translationPasses.spend(payer, kind, seconds, work);
-      if (payer !== "" && payer === options.owner) return work();
-      throw new SpeechError("AI on nixamp is pay as you go, and billing is off here.", 402);
-    };
-    const unpaid = (error: unknown): { status: number; body: unknown } | null =>
-      error instanceof SpeechError ? { status: error.status, body: { error: error.message, code: "credit" } } : null;
-    if (request.method !== "POST") return { status: 405, body: { error: "GET or POST" } };
-    let input: { prompt?: unknown; seconds?: unknown; references?: unknown; lipsync?: unknown; video?: unknown; audio?: unknown };
-    // A lip sync carries an 8 s 1080p shot and its seconds of the song: up to 48 MB as base64.
-    try { input = JSON.parse(await readBody(request, 48 * 1024 * 1024)) as typeof input; } catch { return { status: 400, body: { error: "a JSON body under 48 MB" } }; }
-    if (input.lipsync === true) {
-      if (!veoStudio.canLipsync) return { status: 404, body: { error: "lip sync is not set up here" } };
-      const video = Buffer.from(String(input.video ?? ""), "base64");
-      const audio = Buffer.from(String(input.audio ?? ""), "base64");
-      if (video.length < 10_000 || audio.length < 1_000) return { status: 400, body: { error: "a shot and its audio" } };
-      try {
-        // Charged as veo-studio.ts makes it: 1 to 10 s.
-        const seconds = Math.max(1, Math.min(10, Number(input.seconds ?? 8) || 8));
-        return { status: 200, body: null, video: await paid("lipsync", seconds, () => veoStudio.lipsync({ video, audio, seconds })) };
-      } catch (error) {
-        const owed = unpaid(error);
-        if (owed) return owed;
-        if (error instanceof VeoBudgetError) return { status: 402, body: { error: error.message, code: "budget", ...(await veoStudio.status()) } };
-        return { status: 422, body: { error: (error as Error).message, code: "refused" } };
-      }
-    }
-    const prompt = String(input.prompt ?? "").trim();
-    if (prompt.length < 20) return { status: 400, body: { error: "describe the shot" } };
-    const references = (Array.isArray(input.references) ? input.references : []).slice(0, 3).map((one) => Buffer.from(String(one), "base64")).filter((one) => one.length > 1000);
-    try {
-      // Charged as veo-studio.ts makes it: 4, 6 or 8 s.
-      const seconds = [4, 6, 8].includes(Number(input.seconds)) ? Number(input.seconds) : 8;
-      return { status: 200, body: null, video: await paid("video", seconds, () => veoStudio.clip({ prompt, seconds, references })) };
-    } catch (error) {
-      const owed = unpaid(error);
-      if (owed) return owed;
-      if (error instanceof VeoBudgetError) return { status: 402, body: { error: error.message, code: "budget", ...(await veoStudio.status()) } };
-      return { status: 422, body: { error: (error as Error).message, code: "refused" } };
-    }
-  };
+  // Filmed shots and lip sync for label music videos ran on paid models (Google Veo, fal.ai).
+  // Our AI runs on c0mpute, whose video model takes no reference portraits and has no lip sync,
+  // so this says so. A label server reads a 404 as "none" and cuts its video without them.
+  const musicVeo = async (_request: IncomingMessage): Promise<{ status: number; body: unknown; video?: Buffer }> =>
+    ({ status: 404, body: { error: "AI video shots are unavailable on nixamp.com", code: "unavailable" } });
   const announced = new Set<string>();
   const musicReleased = async (request: IncomingMessage, body: Record<string, unknown>): Promise<{ status: number; body: unknown }> => {
     const me = accounts ? await accounts.whoIs(tokenFrom(request.headers)).catch(() => null) : null;
@@ -8959,8 +8896,7 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
     ...(favorites ? { favorites } : {}),
     ...(settingsSync ? { settingsSync } : {}),
     ...(events ? { events, eventWriter: new EventWriter({
-      c0mputeKey: c0mputeKey(), openaiKey: process.env["OPENAI_API_KEY"], anthropicKey: process.env["ANTHROPIC_API_KEY"],
-      openaiModel: process.env["NIXAMP_WRITER_OPENAI_MODEL"], claudeModel: process.env["NIXAMP_WRITER_CLAUDE_MODEL"],
+      c0mputeKey: c0mputeKey(),
     }) } : {}),
     ...(events && follows ? { onEventUpdated: (updated: LiveEvent, previous: LiveEvent) => {
       if (updated.version !== previous.version) notifyEventFollowers(updated, "updated");

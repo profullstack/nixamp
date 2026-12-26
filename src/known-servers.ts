@@ -8,7 +8,8 @@
  * the last day's servers so both work straight away; a server still listed
  * always wins over what is remembered.
  */
-import type { Queryable } from "./veo-studio.ts";
+
+export interface Queryable { query: (text: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }
 
 export interface KnownServer { base: string; ownerId: string; seenAt: number }
 
