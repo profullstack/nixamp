@@ -54,6 +54,8 @@ export interface PublishTarget {
   onConfig?: (config: unknown) => void;
   /** Called when the directory refused us for want of an account. */
   onRefused?: () => void;
+  /** The directory tried this server's address and nobody answered. Told once; the renewals keep trying. */
+  onUnreachable?: (reason: string) => void;
   /**
    * Called with the listing every heartbeat, not only the first.
    *
@@ -91,6 +93,7 @@ export class Publisher {
   private timer: ReturnType<typeof setInterval> | null = null;
   /** Whether we have already said that the directory wants an account. */
   private refused = false;
+  private unreachable = false;
 
   constructor(
     private readonly target: PublishTarget,
@@ -136,10 +139,18 @@ export class Publisher {
           this.refused = true;
           this.target.onRefused?.();
         }
+        if (response.status === 422 && !this.unreachable) {
+          const body = (await response.json().catch(() => ({}))) as { code?: string; error?: string };
+          if (body.code === "unreachable") {
+            this.unreachable = true;
+            this.target.onUnreachable?.(body.error ?? "nixamp.com could not open this server from the internet, so it is not listed.");
+          }
+        }
         return null;
       }
       const listing = (await response.json()) as Listing & { config?: unknown };
       this.id = listing.id;
+      this.unreachable = false;
       if (listing.config !== undefined) this.target.onConfig?.(listing.config);
       this.target.onListed?.(listing);
       return listing;

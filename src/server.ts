@@ -159,6 +159,7 @@ import {
 } from "./transcripts.ts";
 import { handleMessage as mcpMessage } from "./mcp.ts";
 import { PUBLIC_TOOLS, callPublicTool, isPublicTool } from "./directory-mcp.ts";
+import { Reach } from "./reach.ts";
 import { handleDiscovery, isDiscoveryPath, latestRelease } from "./discovery.ts";
 import { Media, factsFromRequest, holderFrom, mediaId, openFileListing, openFileOf, type MediaRecord } from "./media.ts";
 import { mediaPage, type PageTranscript } from "./media-page.ts";
@@ -1859,6 +1860,8 @@ export interface HandlerOptions {
    * passes this; a nixamp on your laptop is a publisher, not a registry.
    */
   directory?: Directory;
+  /** Tries a server's address before it is listed. Without it every address is taken at its word. */
+  reach?: Pick<Reach, "listable">;
   /** Answers a request itself when listening has to be paid for. */
   paywall?: (request: IncomingMessage, response: ServerResponse, path: string) => Promise<boolean>;
   /** Live audio coming in from a phone or a desktop. */
@@ -5406,6 +5409,15 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
           json(response, 422, { error: "a listing needs a name and a URL a browser can reach" });
           return;
         }
+        // Every renewal asks, and is answered from memory. A listed server that
+        // stops answering is refused here and leaves with its TTL.
+        if (options.reach && !(await options.reach.listable(announcement.url))) {
+          json(response, 422, {
+            error: "nixamp.com could not open that address from the internet, so it is not listed. Its port may be closed, or its certificate expired.",
+            code: "unreachable",
+          });
+          return;
+        }
         const listing = options.directory.announce(announcement, ownerId);
         // A stream reappearing is the event somebody asked to be told about.
         // Answered first and texted after, because the publisher's heartbeat
@@ -8891,7 +8903,7 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
     // tags follow through `tag` below.
     load: (next) => loadSource(tools, next, false),
     tag: (next) => loadTagged(tools, next),
-    ...(directory ? { directory } : {}),
+    ...(directory ? { directory, reach: new Reach() } : {}),
     ...(follows ? { follows, vapidKeys } : {}),
     ...(favorites ? { favorites } : {}),
     ...(settingsSync ? { settingsSync } : {}),
@@ -9311,6 +9323,9 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
         // attribute to somebody, because a listing is now a phone code that
         // costs money to answer.
         ...(session?.token ? { token: session.token } : {}),
+        onUnreachable: (reason) => {
+          console.log(`  ${reason}`);
+        },
         onRefused: () => {
           console.log("");
           console.log("  nixamp.com would not list this stream: it needs an account.");
