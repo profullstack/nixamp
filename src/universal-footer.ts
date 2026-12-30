@@ -34,9 +34,17 @@ function refresh(): Promise<void> {
   return inflight;
 }
 
-/** Add the shared footer to Nixamp pages while avoiding a second copy in its app shell. */
+/**
+ * The copy baked into web/index.html, inside its embed.js wrapper. It is what a local install shows
+ * until the script runs; on nixamp.com it is swapped for the refreshed one, or the app shell would
+ * carry whatever version was last baked.
+ */
+const BAKED = /(<div data-profullstack-footer[^>]*>)\s*<footer class="pfs-footer"[\s\S]*?<\/footer>/;
+
+/** Put the current shared footer on a Nixamp page: over the app shell's baked copy, or before </body>. */
 export function withUniversalFooter(page: string): string {
   if (Date.now() - fetchedAt > REFRESH_MS) void refresh();
+  if (BAKED.test(page)) return page.replace(BAKED, (_, wrapper: string) => wrapper + html);
   if (page.includes("data-pfs-footer=")) return page;
   const at = page.lastIndexOf("</body>");
   return at < 0 ? page : page.slice(0, at) + html + page.slice(at);
