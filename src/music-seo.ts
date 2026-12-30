@@ -13,6 +13,7 @@
  *   /music/station/<server>/<station>       a station a member broadcasts from their own server
  *   /music/me                               the listener's own page: never indexed
  */
+import { sizeText, type TorrentOffer } from "./music-torrents.ts";
 import type { HubArtist, HubCatalogue, HubMemberStation } from "./music-hub.ts";
 
 const slug = (text: string): string => text.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -264,6 +265,21 @@ export function stationPage(station: HubMemberStation | null, site: string): Mus
   };
 }
 
+/**
+ * The page's music as torrents, and the offer to be paid for seeding it. The
+ * amounts live on the seeding page only: they are small, shared by everybody
+ * who seeds, and change. web/src/music.ts draws the same section in the app.
+ */
+export function torrentSection(offer: TorrentOffer | null): string {
+  if (!offer) return "";
+  const rows = offer.torrents.map((one) => `<li><strong>${escape(one.name)}</strong> ${one.songs} songs, ${sizeText(one.sizeBytes)}<br>`
+    + `<a href="${escape(one.magnet)}">Magnet link</a><br>Infohash: <code>${one.infohash}</code></li>`).join("");
+  return (offer.seedUrl ? `<h2>Earn cash seeding ${escape(offer.subject)}</h2>`
+    + `<p>Keep this music in your torrent client and get paid in USDC for the time you seed it. It is pocket money: one small monthly pool, shared by everyone who seeds.</p>`
+    + `<p><a href="${escape(offer.seedUrl)}">See what it pays and start seeding</a></p>` : "")
+    + (rows ? `<h2>${offer.radio ? "The music on this station, as torrents" : "Torrents"}</h2><ul>${rows}</ul>` : "");
+}
+
 /** The shell with a page's head and summary written in. */
 export function renderMusicPage(shell: string, page: MusicPage, url: string): string {
   const { head } = page;
@@ -292,5 +308,5 @@ export function renderMusicPage(shell: string, page: MusicPage, url: string): st
     .replace(/<title>[^<]*<\/title>/, "")
     .replace(/<meta name="description"[^>]*>/, "")
     .replace("</head>", `    ${meta.join("\n    ")}\n  </head>`)
-    .replace(/(<main id="view"[^>]*>)(<\/main>)/, `$1${page.body}$2`);
+    .replace(/(<main id="view"[^>]*>)(<\/main>)/, (_all, open: string, close: string) => `${open}${page.body}${close}`);
 }

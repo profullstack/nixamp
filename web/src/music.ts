@@ -122,6 +122,50 @@ function memberStations(data: Catalogue): HTMLElement[] {
   ];
 }
 
+interface Torrent { infohash: string; name: string; kind: string; songs: number; sizeBytes: number; magnet: string }
+interface TorrentOffer { subject: string; radio: boolean; seedUrl: string; torrents: Torrent[] }
+
+const sizeOf = (bytes: number): string => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GiB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MiB`);
+
+function copyButton(label: string, what: string, text: string): HTMLButtonElement {
+  const button = el("button", { type: "button", class: "btn ghost", "aria-label": `${label}: ${what}` }, label);
+  button.addEventListener("click", () => void navigator.clipboard.writeText(text).then(() => {
+    button.textContent = "Copied";
+    say(`${label}: done`);
+    setTimeout(() => { button.textContent = label; }, 2000);
+  }).catch(() => say("Could not copy. Select the text instead.")));
+  return button;
+}
+
+/**
+ * This page's music as torrents, and the offer to be paid for seeding it
+ * (music-torrents.ts; music-seo.ts writes the same section for crawlers).
+ * Filled in when the answer comes, and gone when there is none.
+ */
+function torrentsPanel(ask: Record<string, string>): HTMLElement {
+  const panel = el("div", { class: "torrents", hidden: true });
+  void fetch(`/api/v1/music/torrents?${new URLSearchParams(ask)}`).then((r) => (r.ok ? r.json() as Promise<TorrentOffer> : null)).then((offer) => {
+    if (!offer) return;
+    if (offer.seedUrl) panel.append(el("section", { class: "earn", "aria-label": "Earn cash by seeding" },
+      el("div", {},
+        el("h2", {}, `Earn cash seeding ${offer.subject}`),
+        el("p", {}, "Keep this music in your torrent client and get paid in USDC for the time you seed it. It is pocket money: one small monthly pool, shared by everyone who seeds.")),
+      el("a", { class: "btn", href: offer.seedUrl }, "See what it pays")));
+    if (offer.torrents.length) panel.append(
+      el("h2", {}, offer.radio ? "The music on this station, as torrents" : "Torrents"),
+      el("ul", { class: "torrent-list" }, ...offer.torrents.map((one) => el("li", {},
+        el("div", {}, el("strong", {}, one.name), el("small", {}, `${one.songs} songs · ${sizeOf(one.sizeBytes)}`)),
+        el("p", { class: "hash" }, el("span", {}, "Infohash "), el("code", {}, one.infohash)),
+        el("div", { class: "actions" },
+          el("a", { class: "btn ghost", href: one.magnet, "aria-label": `Open the magnet link: ${one.name}` }, "Open magnet"),
+          copyButton("Copy magnet", one.name, one.magnet),
+          copyButton("Copy infohash", one.name, one.infohash))))),
+      el("p", { class: "muted" }, "Free to download and share for personal use, unchanged and with the artist credited. ℗ Profullstack, Inc."));
+    panel.hidden = false;
+  }).catch(() => undefined);
+  return panel;
+}
+
 /** One station's own page: what it is, whether it is on, and Play. Kept true while it is open. */
 async function stationView(server: string, id: string): Promise<HTMLElement[]> {
   const ask = async (): Promise<MemberStation | null | undefined> => {
@@ -159,6 +203,7 @@ async function stationView(server: string, id: string): Promise<HTMLElement[]> {
     title, on, by, now,
     el("div", { class: "actions" }, listen),
     el("p", { class: "muted" }, first?.member === false ? "Listening is free." : "Broadcast by a nixamp member from their own server. Listening is free."),
+    torrentsPanel({ station: `${server}/${id}` }),
   ];
 }
 
@@ -168,6 +213,7 @@ function home(data: Catalogue): HTMLElement[] {
     el("p", { class: "lead" }, `Original bands and artists, written and sung by AI and released by ${data.holders.join(", ") || "Profullstack, Inc."}. Listen free on the live stations; follow the artists; buy the songs you love.`),
   ];
   if (data.stations.length) out.push(el("h2", {}, "Live now"), el("div", { class: "row" }, ...data.stations.map(stationCard)));
+  out.push(torrentsPanel({ all: "1" }));
   out.push(...memberStations(data));
   for (const genre of data.genres) {
     if (!genre.artists.length) continue;
@@ -188,6 +234,7 @@ function genreView(data: Catalogue, name: string): HTMLElement[] {
     ...(genre.stations.length ? [el("h2", {}, "Live"), el("div", { class: "row" }, ...genre.stations.map(stationCard))] : []),
     el("h2", {}, "Artists"),
     el("div", { class: "grid" }, ...genre.artists.map(artistCard)),
+    torrentsPanel({ genre: name }),
   ];
 }
 
@@ -325,6 +372,7 @@ function artistView(data: Catalogue, server: string, key: string): HTMLElement[]
     albums.length
       ? el("div", { class: "grid" }, ...albums.map((album) => el("a", { class: "card", href: albumHref(artist, album) }, picture(coverOf(artist, album)), el("strong", {}, album.title), el("small", {}, `${album.year} · ${album.songs.length} songs${album.complete ? "" : " · recording"}`))))
       : el("p", { class: "empty" }, "The first album is being recorded."),
+    torrentsPanel({ artist: `${server}/${key}` }),
   ];
 }
 
@@ -358,6 +406,7 @@ function albumView(data: Catalogue, server: string, key: string, albumKey: strin
       song.lyrics ? el("details", { class: "words" }, el("summary", {}, "Lyrics"), el("pre", {}, song.lyrics)) : null,
     ))),
     el("p", { class: "muted" }, "Every song plays free on the live station. A download is the MP3s with the cover art and lyrics, yours to keep and listen to. To use a song in your own game, app or video, ", el("a", { href: licenseHref(artist, "album", album.key) }, "license it"), " (from $5 a song), or get the ", el("a", { href: "/license?kind=catalog" }, "Catalog pass"), " for every artist, $29 a year."),
+    torrentsPanel({ artist: `${server}/${key}`, album: albumKey }),
   ];
 }
 

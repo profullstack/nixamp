@@ -88,6 +88,7 @@ import { AiLabel, VeoUnavailable } from "./ai-label.ts";
 import { buyLink, handleLabelRoutes, isPublicLabelPath } from "./label-routes.ts";
 import { GrantVerifier, MusicStore, PRICES } from "./music-store.ts";
 import { handleMusicRoutes, isMusicPath, MusicHub, musicPageFor, parseMirrors, parseMoved, serverId } from "./music-hub.ts";
+import { MusicTorrents } from "./music-torrents.ts";
 import { KnownServers } from "./known-servers.ts";
 import { handleStoreRoutes, isStorePath } from "./store-routes.ts";
 import { MusicLicenses } from "./music-license.ts";
@@ -2003,7 +2004,7 @@ export interface HandlerOptions {
   /** Tell one account something on whatever it asked to be told on (a nudge, an invite). */
   nightNotify?: (accountId: string, note: Notification) => void;
   /** nixamp.com/music: every server's label in one app (music-hub.ts). */
-  music?: { hub: MusicHub; released: (request: IncomingMessage, body: Record<string, unknown>) => Promise<{ status: number; body: unknown }>; veo?: (request: IncomingMessage) => Promise<{ status: number; body: unknown; video?: Buffer }> };
+  music?: { hub: MusicHub; torrents?: MusicTorrents; released: (request: IncomingMessage, body: Record<string, unknown>) => Promise<{ status: number; body: unknown }>; veo?: (request: IncomingMessage) => Promise<{ status: number; body: unknown; video?: Buffer }> };
   sharedTranslations?: SharedTranslations;
   /** Translation: texts in another language, by a model here. The same optional library. */
   translator?: Translator;
@@ -3544,6 +3545,7 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
       const shell = web ? join(web, "music.html") : "";
       if (await handleMusicRoutes(request, response, path, {
         hub: music.hub,
+        ...(music.torrents ? { torrents: music.torrents } : {}),
         json,
         readBody,
         page: () => { try { return shell ? readFileSync(shell, "utf8") : null; } catch { return null; } },
@@ -8303,6 +8305,7 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
     return [...new Set([...guidePeers(), ...listed, ...(knownServers?.list().map((one) => one.base) ?? [])])];
   };
   // nixamp.com/music: every server's label in one catalogue (music-hub.ts).
+  const musicTorrents = new MusicTorrents();
   const musicHub = options.directory ? new MusicHub({ peers: musicServers, moved: parseMoved(process.env["NIXAMP_MUSIC_MOVED"]), mirrors: parseMirrors(process.env["NIXAMP_MUSIC_MIRRORS"]) }) : undefined;
   const musicStore = supportPayments && supportPayments.enabled && pool && jwtSecret ? new MusicStore({
     db: pool as unknown as import("./support.ts").Db,
@@ -8938,7 +8941,7 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
     ...(musicStore ? { musicStore } : {}),
     ...(musicLicenses ? { musicLicenses } : {}),
     ...(movieNights ? { movieNights, nightNotify: (accountId: string, note: Notification) => tellAccounts([accountId], note) } : {}),
-    ...(musicHub ? { music: { hub: musicHub, released: musicReleased, veo: musicVeo } } : {}),
+    ...(musicHub ? { music: { hub: musicHub, torrents: musicTorrents, released: musicReleased, veo: musicVeo } } : {}),
     ...(process.env["COINPAY_WEBHOOK_SECRET"] ? { coinpayWebhookSecret: process.env["COINPAY_WEBHOOK_SECRET"] } : {}),
     ...(sharedTranslations ? { sharedTranslations } : {}),
     ...(translator ? { translator } : {}),
