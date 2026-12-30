@@ -15,7 +15,9 @@ interface Song { n: number; title: string; seconds: number; lyrics?: string; vid
 interface Album { key: string; title: string; year: number; concept: string; cover: boolean; complete: boolean; songs: Song[] }
 interface Artist { server: string; key: string; name: string; genre: string; bio: string; follow: string; members?: Member[]; albums: Album[] }
 interface Station { server: string; id: string; name: string; state: string; listen: string; token: string; nowPlaying: { title: string; artist: string } | null }
-interface Catalogue { holders: string[]; genres: Array<{ genre: string; stations: Station[]; artists: Artist[] }>; stations: Station[] }
+/** A station a member broadcasts from their own server, heard through nixamp.com. */
+interface MemberStation extends Station { artist: string; description: string; page: string; member: boolean }
+interface Catalogue { members?: MemberStation[]; holders: string[]; genres: Array<{ genre: string; stations: Station[]; artists: Artist[] }>; stations: Station[] }
 
 const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => document.querySelector(selector) as T;
 
@@ -99,12 +101,74 @@ function artistCard(artist: Artist): HTMLElement {
   return el("a", { class: "card", href: artistHref(artist) }, picture(artOf(artist)), el("strong", {}, artist.name), el("small", {}, artist.genre));
 }
 
+function memberCard(station: MemberStation): HTMLElement {
+  return el("a", { class: "card", href: station.page },
+    el("span", { class: "live" }, station.state === "live" ? "● LIVE" : "STARTING"),
+    el("strong", {}, station.name),
+    el("small", {}, station.artist || (station.nowPlaying ? [station.nowPlaying.title, station.nowPlaying.artist].filter(Boolean).join(" · ") : "Free to listen")),
+  );
+}
+
+/** Members' stations, a heading per artist (the ones by nobody in particular last). */
+function memberStations(data: Catalogue): HTMLElement[] {
+  const byArtist = new Map<string, MemberStation[]>();
+  for (const one of data.members ?? []) byArtist.set(one.artist, [...(byArtist.get(one.artist) ?? []), one]);
+  if (byArtist.size === 0) return [];
+  const groups = [...byArtist].sort(([a], [b]) => Number(!a) - Number(!b) || a.localeCompare(b));
+  return [
+    el("h2", {}, "Broadcast by members"),
+    el("p", { class: "lead" }, "Live from nixamp members' own servers, by artist."),
+    ...groups.flatMap(([artist, stations]) => [el("h3", {}, artist || "More stations"), el("div", { class: "row" }, ...stations.map(memberCard))]),
+  ];
+}
+
+/** One station's own page: what it is, whether it is on, and Play. Kept true while it is open. */
+async function stationView(server: string, id: string): Promise<HTMLElement[]> {
+  const ask = async (): Promise<MemberStation | null | undefined> => {
+    const answer = await fetch(`/api/v1/music/station/${encodeURIComponent(server)}/${encodeURIComponent(id)}`, { cache: "no-store" }).catch(() => null);
+    if (answer?.status === 404) return null;
+    return answer?.ok ? ((await answer.json()) as { station: MemberStation }).station : undefined;
+  };
+  const first = await ask();
+  if (first === null) return notFound();
+  document.title = first ? `${first.name} · nixamp music` : "Station · nixamp music";
+  let station = first;
+  const title = el("h1", {}, first?.name ?? "This station");
+  const by = el("p", { class: "lead" });
+  const on = el("p", { class: "live" });
+  const now = el("p", { class: "muted" });
+  const listen = el("button", { type: "button", class: "btn" }, "▶ Listen live");
+  listen.addEventListener("click", () => { if (station) play(station); });
+  const put = (node: HTMLElement, text: string): void => { if (node.textContent !== text) node.textContent = text; };
+  const draw = (gone = false): void => {
+    if (station) put(title, station.name);
+    put(by, station?.description || (station?.artist ? `Music by ${station.artist}.` : ""));
+    const live = !gone && station?.state === "live";
+    put(on, gone ? "OFF THE AIR" : !station ? "ITS SERVER IS NOT ANSWERING" : live ? "● LIVE" : ["starting", "recovering"].includes(station.state) ? "STARTING" : "OFF THE AIR");
+    put(now, live && station?.nowPlaying ? `On now: ${[station.nowPlaying.title, station.nowPlaying.artist].filter(Boolean).join(" · ")}` : "");
+    listen.disabled = gone || !station || !["live", "starting", "recovering"].includes(station.state);
+  };
+  draw();
+  const timer = window.setInterval(() => void ask().then((fresh) => {
+    if (!title.isConnected) { clearInterval(timer); return; }
+    if (fresh) station = fresh;
+    draw(fresh === null);
+  }), 6000);
+  return [
+    el("p", { class: "crumbs" }, el("a", { href: "/music" }, "Music"), first?.member === false ? " / Station" : " / Broadcast by members"),
+    title, on, by, now,
+    el("div", { class: "actions" }, listen),
+    el("p", { class: "muted" }, first?.member === false ? "Listening is free." : "Broadcast by a nixamp member from their own server. Listening is free."),
+  ];
+}
+
 function home(data: Catalogue): HTMLElement[] {
   const out: HTMLElement[] = [
     el("h1", {}, "AI music, live and on demand"),
     el("p", { class: "lead" }, `Original bands and artists, written and sung by AI and released by ${data.holders.join(", ") || "Profullstack, Inc."}. Listen free on the live stations; follow the artists; buy the songs you love.`),
   ];
   if (data.stations.length) out.push(el("h2", {}, "Live now"), el("div", { class: "row" }, ...data.stations.map(stationCard)));
+  out.push(...memberStations(data));
   for (const genre of data.genres) {
     if (!genre.artists.length) continue;
     out.push(el("h2", {}, el("a", { href: `/music/genre/${slug(genre.genre)}` }, genre.genre)), el("div", { class: "row" }, ...genre.artists.map(artistCard)));
@@ -526,7 +590,8 @@ function lyricRetry(src: string): boolean {
 async function refreshNow(): Promise<void> {
   const station = playing;
   if (!station) return;
-  const base = new URL(station.listen).origin;
+  // A member's station is played under this site's own address: no origin of its own.
+  const base = new URL(station.listen, location.href).origin;
   const answer = await fetch(`${station.listen}/now?${q(station)}`, { cache: "no-store" }).then((r) => r.json()).catch(() => null) as { facts?: Facts | null } | null;
   const facts = answer?.facts;
   if (!facts || station !== playing) return;
@@ -675,6 +740,7 @@ async function render(): Promise<void> {
   let nodes: HTMLElement[];
   try {
     if (parts[0] === "me") nodes = await meView();
+    else if (parts[0] === "station" && parts[2]) nodes = await stationView(parts[1]!, parts[2]);
     else {
       const data = await load();
       nodes = parts[0] === "genre" && parts[1] ? genreView(data, parts[1])

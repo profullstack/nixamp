@@ -32,7 +32,12 @@ export type RightsBasis = "owned" | "permission" | "licensed" | "public-domain";
 export const RIGHTS_BASES: readonly RightsBasis[] = ["owned", "permission", "licensed", "public-domain"];
 
 export interface Rights {
-  basis: RightsBasis;
+  /**
+   * "undeclared": put on the air by a handoff whose caller named no basis
+   * (handoff.ts). Written down as just that, never as a basis nobody gave;
+   * nobody can choose it, and it does not let a station go public again.
+   */
+  basis: RightsBasis | "undeclared";
   note: string;
   declaredAt: number;
   declaredBy: string;
@@ -75,6 +80,9 @@ export interface Station {
    * its last break, so breaks keep their spacing across sleeps.
    */
   resume?: { after: string; sinceBreak: number };
+  /** The handoff that put it on the air for its owner (handoff.ts), and who the music is by. */
+  handoff?: string;
+  credit?: string;
 }
 
 /** Times an item may fail in a row before rotation leaves it out. */
@@ -152,6 +160,19 @@ export interface StationInput {
 function text(value: unknown, max: number, field: string): string {
   if (typeof value !== "string") throw new StationError("invalid_" + field, `${field} must be text`);
   return value.trim().replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max);
+}
+
+/** A declared basis, checked and stamped with who said so and when. */
+export function declaredRights(rights: { basis?: unknown; note?: unknown }, by: string, now: number): Rights {
+  if (typeof rights.basis !== "string" || !RIGHTS_BASES.includes(rights.basis as RightsBasis)) {
+    throw new StationError("invalid_rights_basis", `the basis is one of ${RIGHTS_BASES.join(", ")}`);
+  }
+  return {
+    basis: rights.basis as RightsBasis,
+    note: rights.note === undefined ? "" : text(rights.note, MAX_DESCRIPTION, "note"),
+    declaredAt: now,
+    declaredBy: by,
+  };
 }
 
 /** The stations of one server, kept in one file beside its keys. */
@@ -356,19 +377,9 @@ export class StationStore {
     // Made private, a station forgets what was declared for it: going public
     // again asks afresh, so a stale (or false) declaration cannot republish it.
     if (visibility === "private" && !access.rights) station.rights = null;
-    if (access.rights) {
-      const basis = access.rights.basis;
-      if (typeof basis !== "string" || !RIGHTS_BASES.includes(basis as RightsBasis)) {
-        throw new StationError("invalid_rights_basis", `the basis is one of ${RIGHTS_BASES.join(", ")}`);
-      }
-      station.rights = {
-        basis: basis as RightsBasis,
-        note: access.rights.note === undefined ? "" : text(access.rights.note, MAX_DESCRIPTION, "note"),
-        declaredAt: now,
-        declaredBy: by,
-      };
-    }
-    if (visibility === "public" && station.rights === null) {
+    if (access.rights) station.rights = declaredRights(access.rights, by, now);
+    const undeclared = station.rights === null || (station.rights.basis === "undeclared" && station.visibility !== "public");
+    if (visibility === "public" && undeclared) {
       throw new StationError(
         "rights_required",
         "before a station is public, say on what basis it may be broadcast: owned, permission, licensed or public-domain",
@@ -382,6 +393,32 @@ export class StationStore {
     station.updatedAt = now;
     this.save();
     return { station, revoked };
+  }
+
+  /**
+   * Public and listed because its owner handed the music over to be
+   * broadcast (handoff.ts `publish`). A basis they gave, now or before, is
+   * kept; without one the station says "undeclared" rather than a guess.
+   */
+  publishHandoff(id: string, handoff: string, by: string, rights: Rights | null, now = Date.now()): Station {
+    const station = this.require(id);
+    station.rights = rights ?? station.rights ?? {
+      basis: "undeclared", note: "Handed over to be broadcast by the owner's app; no basis was stated.", declaredAt: now, declaredBy: by,
+    };
+    station.visibility = "public";
+    station.listed = true;
+    station.handoff = handoff;
+    station.updatedAt = now;
+    this.save();
+    return station;
+  }
+
+  /** Who a handed-over station's music is by, for its listing. */
+  setCredit(id: string, credit: string): void {
+    const station = this.stations.get(id);
+    if (!station || (station.credit ?? "") === credit) return;
+    station.credit = credit.slice(0, MAX_NAME);
+    this.save();
   }
 
   /** A new listen link; every earlier one stops working. */

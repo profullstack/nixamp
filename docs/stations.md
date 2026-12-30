@@ -125,6 +125,13 @@ in its log says so, and "it needs an account" means its session ran out (`nixamp
 server sends the browser to that public, listed station's own page on the server that plays it,
 here or on a peer (`https://nixamp.com/watch/24uy7gidfu`). Unlisted and private stations are 404.
 
+**/radio on a member's own server** sends listeners to nixamp.com/music: `/radio` to the front page,
+`/radio/<name>` (or an id) to that station's page there. It is only for people without a session or
+the control key, only at the server's own public address, and only while nixamp.com lists the server.
+The owner stays on the server to manage it. Streams, API calls, `/view` links and links with `?k=`,
+pages in a frame, TV stations, artist and album pages, live.streaming and nixamp.com's own `/radio`
+are answered where they are.
+
 **MCP for anybody:** `POST https://nixamp.com/mcp/public` (any server answers it too) offers
 `stations_list` (kind, group), `station_find` (words: "data structures", "lofi") and `station_share`
 (an MP3 link to a station's server, with the sharer's basis and agreement). No sign-in. `/mcp` itself
@@ -168,7 +175,8 @@ Changes (anything but GET under `/api/v1/stations`) are limited to 30 a minute p
 `private` needs the owner. `unlisted` works for anyone with the link. `public` is unlisted plus
 the option of a directory listing (`listed`), and needs a declared rights basis first:
 `owned`, `permission`, `licensed` or `public-domain`, with an optional note. The declaration is
-recorded with who made it and when; it is not legal clearance.
+recorded with who made it and when; it is not legal clearance. A station put on the air by a
+[handoff](handoff.md) whose app named no basis says `undeclared`.
 
 Going `private` mints a new token: every link handed out before stops working and connected
 listeners are disconnected at once. `rotate-link` does the same without changing visibility.

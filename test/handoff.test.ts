@@ -40,7 +40,7 @@ test("a BitTorrented handoff: copied, checked, indexed, a private draft; retried
   const probe = async (): Promise<Probed> => ({ state: "ready", error: "", duration: 30, codec: "mp3", bitrate: 128, sampleRate: 44100, channels: 2, video: false, hasArt: false, tags: {} });
   const importer = new Importer(join(top, "handoffs.json"), {
     index, stations, root: join(top, "state", "imports", "bittorrented"), probe,
-    guard: async (url) => (url.startsWith(btBase) ? "" : "not BitTorrented"), allowHttp: true,
+    guard: async (url) => (url.startsWith(btBase) ? "" : "not BitTorrented"), allowHttp: true, backoff: () => 20,
   });
   const engine = { snapshot: () => ({ ...emptySnapshot(), root: top }), command: () => undefined, subscribe: () => () => undefined, trackPath: () => undefined } as unknown as Engine;
   const server = createServer(engine, { web: null, media: true, version: "test", key: "ctl", listenKey: "lst", channels, stations: { store: stations, runner }, importer });

@@ -508,7 +508,7 @@ export class LibraryIndex {
   scan(
     sourceId: string,
     probe: (path: string) => Promise<Probed>,
-    options: { concurrency?: number; onProgress?: (changed: LibraryItem[]) => void; force?: boolean } = {},
+    options: { concurrency?: number; onProgress?: (changed: LibraryItem[]) => void; force?: boolean; quiet?: boolean } = {},
   ): { report: ScanReport; done: Promise<ScanReport> } {
     const source = this.sourceList.get(sourceId);
     if (!source) throw new LibraryError("not_found", "no such source", 404);
@@ -538,7 +538,7 @@ export class LibraryIndex {
     report: ScanReport,
     probe: (path: string) => Promise<Probed>,
     signal: AbortSignal,
-    options: { concurrency?: number; onProgress?: (changed: LibraryItem[]) => void; force?: boolean },
+    options: { concurrency?: number; onProgress?: (changed: LibraryItem[]) => void; force?: boolean; quiet?: boolean },
   ): Promise<ScanReport> {
     const { files, outside } = await walkSource(source.root);
     report.found = files.length;
@@ -624,7 +624,8 @@ export class LibraryIndex {
     report.status = signal.aborted ? "cancelled" : "done";
     report.finishedAt = this.now();
     this.touch();
-    if (report.status === "done") {
+    // Quiet: one file of many landed; whatever follows the library hears once, at the end.
+    if (report.status === "done" && !options.quiet) {
       try { this.onScanned?.(report); } catch { /* a listener's trouble is not the scan's */ }
     }
     return report;

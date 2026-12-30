@@ -112,6 +112,7 @@ import {
   radioStations, renderAlbum, stationImage, renderArtist, renderDirectory, renderMissing, rewriteResponse, type PeerRadio, type RadioCatalogue,
 } from "./radio-pages.ts";
 import { adCsp, guideAds, guideCsp, withPageAd, guideHosts, guidePeers, peerBase, PeerGuides, renderGuide, type GuideEntry } from "./station-guide.ts";
+import { relayStation } from "./station-relay.ts";
 import { StationRunner } from "./station-runner.ts";
 import { StationError, StationStore, channelOf, stationOfChannel, type Station } from "./stations.ts";
 import { STATION_CONTROL_LIMIT, StationUsage, limitsFromEnv, type Limits } from "./station-metering.ts";
@@ -1780,6 +1781,11 @@ export interface HandlerOptions {
     auto?: { sync: (input: Record<string, unknown>) => Promise<unknown>; setting: () => unknown };
     /** This server's public https address, once it is known. */
     publicBase?: () => string;
+    /**
+     * Where nixamp.com/music has this server's stations (or one of them), ""
+     * while nixamp.com does not know this server. Absent on nixamp.com itself.
+     */
+    musicPage?: (stationId?: string) => string;
     /** Stations whose music is composed by AI. */
     ai?: AiRadio;
     /** AI artists and their albums, a genre station each, and the catalogue at /label. */
@@ -2146,43 +2152,7 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
         }
         if (peer) {
           // A peer's station: asked of the peer with its token, passed on as it comes.
-          if (request.method !== "GET" && request.method !== "HEAD") {
-            json(response, 405, { error: "a station's link can listen, not drive", code: "method_not_allowed" });
-            return;
-          }
-          const query = new URLSearchParams(asked.search);
-          query.delete("t");
-          query.set("t", peer.token);
-          const stop = new AbortController();
-          response.on("close", () => stop.abort());
-          const answer = await fetch(`${peer.origin}/api/v1/stations/${peer.id}/${sub[2]}?${query.toString()}`, {
-            method: request.method, signal: stop.signal,
-            headers: { ...(request.headers.range ? { range: String(request.headers.range) } : {}), accept: String(request.headers.accept ?? "*/*") },
-          }).catch(() => null);
-          if (!answer) {
-            json(response, 502, { error: "that station's server did not answer", code: "upstream" });
-            return;
-          }
-          rewriteResponse(response, radioRewriter({ id: peer.id, listenToken: peer.token }, sub[1]!));
-          const headers: Record<string, string> = { ...CORS };
-          for (const name of ["content-type", "cache-control", "content-length", "content-range", "accept-ranges", "x-accel-buffering", "retry-after"]) {
-            const value = answer.headers.get(name);
-            if (value) headers[name] = value;
-          }
-          response.writeHead(answer.status, headers);
-          if (!answer.body || request.method === "HEAD") {
-            response.end();
-            return;
-          }
-          try {
-            for await (const chunk of answer.body as unknown as AsyncIterable<Uint8Array>) {
-              if (response.destroyed) break;
-              if (!response.write(chunk)) await new Promise((done) => { response.once("drain", done); response.once("close", done); });
-            }
-          } catch {
-            // The listener left, or the peer did.
-          }
-          response.end();
+          await relayStation(request, response, { origin: peer.origin, id: peer.id, token: peer.token }, sub[2]!, asked.search, { to: `/radio/${sub[1]}/`, headers: CORS, json });
           return;
         }
         const query = new URLSearchParams(asked.search);
@@ -3020,6 +2990,30 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
       return { allowed: false, account: "" };
     };
 
+    /**
+     * Where a listener who opened this server's own /radio is sent instead:
+     * nixamp.com/music, at the station the link names. "" to answer here: for
+     * the owner (key or session), a link that carries a key, a frame in
+     * somebody's page, a TV station (the music page has no picture), an artist
+     * or album, any address but this server's own (live.streaming is a site of
+     * its own), and while nixamp.com could not play it anyway.
+     */
+    const musicInstead = async (named: Map<string, Station>, publicBase: string): Promise<string> => {
+      const all = options.stations?.musicPage?.() ?? "";
+      const index = path === "/radio" || path === "/radio/";
+      const slug = RADIO_STATION.exec(path)?.[1] ?? "";
+      if (!all || options.directory || options.music || onDirectory || !(index || (slug && path !== RADIO_BUY))) return "";
+      const ownHost = (() => { try { return new URL(publicBase).hostname.toLowerCase(); } catch { return ""; } })();
+      if (requestHost !== ownHost || guideHosts().has(requestHost)) return "";
+      if (url.searchParams.has("k") || url.searchParams.has("session") || tokenFrom(request.headers) || (await controlOf()).allowed) return "";
+      if (/^(iframe|frame|embed|object)$/.test(String(request.headers["sec-fetch-dest"] ?? ""))) return "";
+      if (index) return all;
+      const station = named.get(slug) ?? [...named.values()].find((one) => one.id === slug);
+      if (station) return station.video ? "" : options.stations?.musicPage?.(station.id) || all;
+      const peers = options.stations?.peers ? radioPeers(named.keys(), await options.stations.peers.entries()) : null;
+      return peers?.has(slug) ? "" : all;
+    };
+
     /*
      * /watch/<station id>: a short link that works on any server with a
      * guide -- nixamp.com, or a guide host like live.streaming -- for a
@@ -3323,6 +3317,12 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
       const stations = options.stations;
       const named = radioStations(stations.store.list());
       const publicBase = stations.publicBase?.() ?? "";
+      const listenAt = await musicInstead(named, publicBase);
+      if (listenAt) {
+        response.writeHead(302, { location: listenAt, "cache-control": "no-store", vary: "Cookie" });
+        response.end();
+        return;
+      }
       const base = onDirectory ? storeSite : radioBaseFor(request, publicBase);
       const nav = radioNav(guideHosts().has(requestHost) ? "/" : "/guide");
       const send = (status: number, page: string, csp = RADIO_CSP): void => {
@@ -7937,6 +7937,12 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
     trustedProxies: () => new Set([...(process.env["NIXAMP_TRUSTED_PROXIES"] ?? "").split(","), ...(readConfig().trustedProxies ?? [])].map((one) => one.trim()).filter(Boolean)),
     // Known once the server has worked out its addresses, after it is listening.
     publicBase: () => (publishable_?.url ?? "").replace(/\/+$/, ""),
+    // Only while nixamp.com lists this server: it plays a station by asking it.
+    ...(options.directory ? {} : { musicPage: (id?: string) => {
+      const base = peerBase(publishable_?.url ?? "");
+      if (!base || !listing) return "";
+      return `${DEFAULT_DIRECTORY}/music${id ? `/station/${serverId(base)}/${id}` : ""}`;
+    } }),
     // Other servers' guides: the configured peers, and on a directory
     // (nixamp.com) every server listed in it, so its guide is every public
     // station anywhere.
@@ -7957,8 +7963,12 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
     probe: probeFile,
     guard: (url) => refusedDestination(url),
     log: (line) => console.log(line),
+    runner: stationRunner,
+    channels,
+    mayStart: (id) => stationLimits.runningStations > 0 && stationStore.list().filter((one) => one.desired === "running" && one.id !== id).length >= stationLimits.runningStations
+      ? `this server runs at most ${stationLimits.runningStations} stations at once; stop one first` : "",
+    page: (id) => stations.musicPage?.(id) ?? "",
   });
-  importer.resume();
   const mayStartStation = (): boolean =>
     stationLimits.runningStations === 0 || stationStore.list().filter((one) => one.desired === "running").length < stationLimits.runningStations;
   // AI radio: music composed for its stations, a few tracks a day, in a folder of our own.
@@ -8178,6 +8188,8 @@ export async function serve(argv: string[], version = "0.1.0"): Promise<void> {
   }
   stationRunner.restore();
   stationRunner.watchIdle();
+  // After the stations are back, so one a handoff has yet to start is not started twice.
+  importer.resume();
   // Where each film has got to, written down every so often, so a restart
   // picks it up from about there rather than from the start. Only when it
   // has changed: a server carrying nothing but live television writes

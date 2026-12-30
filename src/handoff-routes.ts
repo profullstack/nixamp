@@ -1,12 +1,13 @@
 /**
  * /api/v1/integrations/bittorrented/handoffs: where BitTorrented hands music
  * over. Only this server's owner -- the control key, the owner's session, or
- * an app the owner gave the `stations` scope -- may hand anything over, list
- * handoffs, retry one or delete its copies.
+ * an app the owner gave the `stations` scope -- may hand anything over (and have
+ * it broadcast: `publish`), list handoffs, retry one or delete its copies.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { publicHandoff, type Importer } from "./handoff.ts";
+import type { Importer } from "./handoff.ts";
 import { LibraryError } from "./library-index.ts";
+import { StationError } from "./stations.ts";
 
 export interface HandoffContext {
   importer: Importer;
@@ -37,12 +38,12 @@ export async function handleHandoffs(request: IncomingMessage, response: ServerR
   try {
     if (path === BASE) {
       if (method === "GET") {
-        ctx.json(response, 200, { handoffs: ctx.importer.list(ctx.owner).map(publicHandoff) });
+        ctx.json(response, 200, { handoffs: ctx.importer.list(ctx.owner).map((one) => ctx.importer.view(one)) });
         return true;
       }
       if (method === "POST") {
         const { handoff, created } = ctx.importer.create(await body(), ctx.owner);
-        ctx.json(response, created ? 201 : 200, { handoff: publicHandoff(handoff), created });
+        ctx.json(response, created ? 201 : 200, { handoff: ctx.importer.view(handoff), created });
         return true;
       }
       return fail(405, "method_not_allowed", "GET or POST");
@@ -52,11 +53,11 @@ export async function handleHandoffs(request: IncomingMessage, response: ServerR
     if (!match || !handoff || handoff.owner !== ctx.owner) return fail(404, "not_found", "no such handoff");
     if (match[2] === "retry") {
       if (method !== "POST") return fail(405, "method_not_allowed", "POST");
-      ctx.json(response, 200, { handoff: publicHandoff(ctx.importer.retry(handoff.id, await body())) });
+      ctx.json(response, 200, { handoff: ctx.importer.view(ctx.importer.retry(handoff.id, await body())) });
       return true;
     }
     if (method === "GET") {
-      ctx.json(response, 200, { handoff: publicHandoff(handoff) });
+      ctx.json(response, 200, { handoff: ctx.importer.view(handoff) });
       return true;
     }
     if (method === "DELETE") {
@@ -66,7 +67,7 @@ export async function handleHandoffs(request: IncomingMessage, response: ServerR
     }
     return fail(405, "method_not_allowed", "GET or DELETE");
   } catch (error) {
-    if (error instanceof LibraryError) return fail(error.status, error.code, error.message);
+    if (error instanceof LibraryError || error instanceof StationError) return fail(error.status, error.code, error.message);
     if (error instanceof SyntaxError) return fail(400, "bad_json", "the body is not JSON");
     return fail(500, "internal", error instanceof Error ? error.message : String(error));
   }
