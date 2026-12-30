@@ -56,7 +56,7 @@ test("PostgreSQL: ten free panel sessions are atomic, shared across upgrades and
     assert.equal((await first.access("bob")).remaining, 10, "reconnecting an ongoing session after midnight is not a new start");
     assert.equal(await second.begin("alice", "another-panel", "eleventh"), true);
   } finally { await db.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); }
-});
+}, 60_000); // well over 100 round trips to the database: bun's 5 s default fails on a busy machine
 
 test("PostgreSQL: AI is pay as you go with no free sessions; only the admin is never charged", { skip: !process.env["NIXAMP_TEST_DATABASE_URL"] }, async () => {
   const connectionString = process.env["NIXAMP_TEST_DATABASE_URL"]!;

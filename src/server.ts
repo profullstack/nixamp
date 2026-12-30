@@ -3574,6 +3574,8 @@ export function createHandler(engine: Engine, options: HandlerOptions) {
         readBody,
         serverId,
         site: (process.env["NIXAMP_SITE"] || "https://nixamp.com").replace(/\/+$/, ""),
+        grantToken: process.env["NIXAMP_LICENSE_GRANT_TOKEN"]?.trim() ?? "",
+        seedOffer: /^https:\/\//.test(process.env["NIXAMP_SEED_OFFER_URL"] ?? "") ? process.env["NIXAMP_SEED_OFFER_URL"]!.trim() : "",
       })) return;
     }
 
