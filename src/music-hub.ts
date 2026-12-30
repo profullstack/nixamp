@@ -7,13 +7,20 @@
  * every server a short opaque id (so no page or link names the machine), and
  * hands covers, portraits and words through itself.
  *
+ * Stations their owners handed over to be broadcast (handoff.ts) are here too,
+ * as members' stations: under this site's addresses only, played through it,
+ * because the machine behind one is somebody's home.
+ *
  *   GET /api/v1/music                         the merged catalogue
+ *   GET /api/v1/music/station/<server>/<id>   one public, listed station, as it is now
+ *   GET /api/v1/music/station/<server>/<id>/<stream|state|events|now|art|lyrics|clock|listen.m3u>
  *   GET /api/v1/music/file/<server>/<path>    a cover, portrait, profile, words or music video, through nixamp.com
  *   POST /api/v1/music/released               a server says an album or song landed: its followers hear
  */
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { memberProfile, musicPage, renderMusicPage } from "./music-seo.ts";
+import { memberProfile, musicPage, renderMusicPage, stationPage } from "./music-seo.ts";
+import { relayStation } from "./station-relay.ts";
 import { readMember } from "./label-profiles.ts";
 import { fileName, genreSlug, songBase } from "./ai-label.ts";
 
@@ -30,15 +37,19 @@ export function artistFollowId(name: string): string {
 
 interface LabelArtist { key: string; name: string; genre: string; bio: string; members?: Array<{ slug: string; name: string; role: string; bio: string }>; albums: Array<{ key: string; title: string; year: number; concept: string; cover: boolean; complete: boolean; songs: Array<{ n: number; title: string; seconds: number; lyrics?: string; video?: boolean }> }> }
 interface LabelView { holder: string; genres: Array<{ genre: string; station: string; artists: LabelArtist[] }> }
-interface GuideStation { id: string; name: string; page: string; state: string; group?: string; nowPlaying: { title: string; artist: string } | null }
+interface GuideStation { id: string; name: string; page: string; state: string; kind?: string; description?: string; group?: string; member?: boolean; artist?: string; nowPlaying: { title: string; artist: string } | null }
 
 export interface HubStation { server: string; id: string; name: string; state: string; listen: string; token: string; nowPlaying: { title: string; artist: string } | null }
+/** A public station under this site's own addresses: `listen` is a path here and there is no token. */
+export interface HubMemberStation extends HubStation { artist: string; description: string; page: string; member: boolean }
 export interface HubArtist extends LabelArtist { server: string; follow: string }
 export interface HubCatalogue {
   holders: string[];
   genres: Array<{ genre: string; stations: HubStation[]; artists: HubArtist[] }>;
   /** Every AI station on the servers, by genre or not (lo-fi, the bands...). */
   stations: HubStation[];
+  /** Stations members broadcast from their own servers, by artist. Only those on the air. */
+  members?: HubMemberStation[];
 }
 
 export interface MusicHubOptions {
@@ -82,7 +93,15 @@ export class MusicHub {
   /** Each server's last good answers: one slow reply (a busy box) must not empty /music. */
   private lastGood = new Map<string, { label?: { at: number; value: LabelView }; guide?: { at: number; value: { stations?: GuideStation[] } } }>();
 
+  /** One server's guide, asked again for a station's own page: a few seconds, not a minute. */
+  private guides = new Map<string, { at: number; value: Promise<{ stations?: GuideStation[] } | null> }>();
+
   constructor(private readonly options: MusicHubOptions) {}
+
+  /** How a server is asked, for whatever is passed on from one. */
+  get fetcher(): typeof fetch {
+    return this.options.fetcher ?? fetch;
+  }
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
@@ -159,11 +178,51 @@ export class MusicHub {
     }
   }
 
+  /** A guide's station under this site's addresses, or null for one that is not that server's own. */
+  private member(base: string, one: GuideStation): { view: HubMemberStation; token: string } | null {
+    let page: URL;
+    try { page = new URL(one.page); } catch { return null; }
+    const token = page.searchParams.get("t") ?? "";
+    if (page.origin !== base || !token || !/^[a-z0-9]{10}$/.test(String(one.id)) || one.kind === "video") return null;
+    const server = serverId(base);
+    const now = one.nowPlaying;
+    return {
+      token,
+      view: {
+        server, id: one.id, name: String(one.name).slice(0, 120), state: String(one.state), listen: `/api/v1/music/station/${server}/${one.id}`, token: "",
+        nowPlaying: now ? { title: String(now.title ?? "").slice(0, 200), artist: String(now.artist ?? "").slice(0, 200) } : null,
+        artist: String(one.artist ?? "").slice(0, 120), description: String(one.description ?? "").slice(0, 500), page: `/music/station/${server}/${one.id}`, member: one.member === true,
+      },
+    };
+  }
+
+  /**
+   * One station of a server, asked of that server now (kept 5 s): public and
+   * listed there, or it is not here. `reached` says whether the server
+   * answered, so "gone" and "cannot say" are told apart.
+   */
+  async station(server: string, id: string): Promise<{ reached: boolean; origin: string; token: string; station: HubMemberStation | null }> {
+    const base = this.resolve(server);
+    const none = { origin: base, token: "", station: null };
+    if (!base) return { reached: false, ...none };
+    let held = this.guides.get(base);
+    if (!held || this.now() - held.at >= 5_000) {
+      held = { at: this.now(), value: this.read<{ stations?: GuideStation[] }>(`${base}/api/v1/stations/guide?local=1`) };
+      this.guides.set(base, held);
+    }
+    const guide = await held.value;
+    if (!guide) return { reached: false, ...none };
+    const one = (guide.stations ?? []).find((each) => each.id === id);
+    const found = one ? this.member(base, one) : null;
+    return { reached: true, origin: base, token: found?.token ?? "", station: found?.view ?? null };
+  }
+
   private async gather(): Promise<HubCatalogue> {
     const peers = [...new Set(this.peers())];
     const holders = new Set<string>();
     const genres = new Map<string, { genre: string; stations: HubStation[]; artists: HubArtist[] }>();
     const stations: HubStation[] = [];
+    const members: HubMemberStation[] = [];
     await Promise.all(peers.map(async (base) => {
       const id = serverId(base);
       this.bases.set(id, base);
@@ -182,7 +241,11 @@ export class MusicHub {
       // A station is heard through its own server; the page's token is its listen key.
       const byId = new Map<string, HubStation>();
       for (const one of guide?.stations ?? []) {
-        if (one.group && one.group !== "ai") continue;
+        if (one.member === true && ["live", "starting", "recovering"].includes(one.state)) {
+          const made = this.member(base, one);
+          if (made) members.push(made.view);
+        }
+        if (one.member === true || (one.group && one.group !== "ai")) continue;
         let page: URL;
         try { page = new URL(one.page); } catch { continue; }
         if (page.origin !== base) continue;
@@ -204,11 +267,16 @@ export class MusicHub {
       holders: [...holders],
       genres: [...genres.values()].sort((a, b) => a.genre.localeCompare(b.genre)),
       stations: stations.sort((a, b) => a.name.localeCompare(b.name)),
+      members: members.sort((a, b) => a.artist.localeCompare(b.artist) || a.name.localeCompare(b.name)),
     };
   }
 }
 
 const FILE = /^\/api\/v1\/music\/file\/([a-f0-9]{10})\/([a-f0-9]{10}\/(?:[a-f0-9]{8}\/(?:\d{1,3}\.(?:txt|mp4)|cover\.jpg)|artist\.md|members\/[a-z0-9-]{1,40}\.(?:md|jpg)))$/;
+
+/** A station under this site's address: itself, or one of the things its own link opens. */
+const STATION = /^\/api\/v1\/music\/station\/([a-f0-9]{10})\/([a-z0-9]{10})(?:\/(stream|state|events|now|art|lyrics|clock|listen\.m3u))?$/;
+const STATION_PAGE = /^\/music\/station\/([a-f0-9]{10})\/([a-z0-9]{10})\/?$/;
 
 const slugOf = (text: string, max: number): string => text.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, max);
 
@@ -237,7 +305,7 @@ export async function musicPageFor(hub: MusicHub, path: string): Promise<string>
 const MEMBER_JSON = /^\/api\/v1\/music\/member\/([a-f0-9]{10})\/([a-f0-9]{10})\/([a-z0-9-]{1,40})\.json$/;
 
 export function isMusicPath(path: string): boolean {
-  return path === "/music" || path.startsWith("/music/") || path === "/api/v1/music" || FILE.test(path) || MEMBER_JSON.test(path) || path === "/api/v1/music/released" || path === "/api/v1/music/veo";
+  return path === "/music" || path.startsWith("/music/") || path === "/api/v1/music" || FILE.test(path) || MEMBER_JSON.test(path) || STATION.test(path) || path === "/api/v1/music/released" || path === "/api/v1/music/veo";
 }
 
 export interface MusicRoutesContext {
@@ -286,6 +354,26 @@ export async function handleMusicRoutes(request: IncomingMessage, response: Serv
   }
   if (path === "/api/v1/music") {
     ctx.json(response, 200, await ctx.hub.catalogue());
+    return true;
+  }
+  const played = STATION.exec(path);
+  if (played) {
+    const [, server, id, what] = played as unknown as [string, string, string, string | undefined];
+    const { reached, origin, token, station } = await ctx.hub.station(server, id);
+    if (!station) {
+      ctx.json(response, reached || !origin ? 404 : 502, reached || !origin
+        ? { error: "no such station", code: "not_found" }
+        : { error: "that station's server did not answer", code: "upstream" });
+    } else if (!what) {
+      response.setHeader("cache-control", "no-store");
+      ctx.json(response, 200, { station });
+    } else if (what === "listen.m3u") {
+      response.writeHead(200, { "content-type": "audio/x-mpegurl; charset=utf-8", "content-disposition": `inline; filename="${id}.m3u"`, "cache-control": "no-store" });
+      response.end(method === "HEAD" ? undefined : `#EXTM3U\n#EXTINF:-1,${station.name.replace(/[\r\n]/g, " ")}\n${(ctx.site ?? "https://nixamp.com").replace(/\/+$/, "")}${station.listen}/stream\n`);
+    } else {
+      const search = (request.url ?? "").includes("?") ? (request.url ?? "").slice((request.url ?? "").indexOf("?")) : "";
+      await relayStation(request, response, { origin, id, token }, what, search, { to: `${station.listen}/`, json: ctx.json, fetcher: ctx.hub.fetcher });
+    }
     return true;
   }
   const person = MEMBER_JSON.exec(path);
@@ -353,6 +441,18 @@ export async function handleMusicRoutes(request: IncomingMessage, response: Serv
   const shell = ctx.page();
   if (!shell) { ctx.json(response, 404, { error: "the music app is not built here" }); return true; }
   const site = (ctx.site ?? "https://nixamp.com").replace(/\/+$/, "");
+  const at = STATION_PAGE.exec(path);
+  if (at) {
+    // Asked of its server now, so a station made a second ago has its page. No answer in time is not "no such station".
+    const seen = await Promise.race([
+      ctx.hub.station(at[1]!, at[2]!),
+      new Promise<null>((done) => setTimeout(() => done(null), 3_000).unref?.()),
+    ]).catch(() => null);
+    const view = seen?.reached ? stationPage(seen.station, site) : null;
+    response.writeHead(view?.status ?? 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    response.end(method === "HEAD" ? undefined : view ? renderMusicPage(shell, view, `${site}${path.replace(/\/+$/, "")}`) : shell);
+    return true;
+  }
   const catalogue = await Promise.race([
     ctx.hub.catalogue().catch(() => null),
     new Promise<null>((done) => setTimeout(() => done(null), 2_000).unref?.()),

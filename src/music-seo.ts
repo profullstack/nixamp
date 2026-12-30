@@ -10,9 +10,10 @@
  *   /music/artist/<server>/<artist>         an artist: bio, members, albums
  *   /music/album/<server>/<artist>/<album>  an album: cover, songs
  *   /music/member/<server>/<artist>/<slug>  a band member: photo, job, OpenProfile (JSON at /api/v1/music/member/...json)
+ *   /music/station/<server>/<station>       a station a member broadcasts from their own server
  *   /music/me                               the listener's own page: never indexed
  */
-import type { HubArtist, HubCatalogue } from "./music-hub.ts";
+import type { HubArtist, HubCatalogue, HubMemberStation } from "./music-hub.ts";
 
 const slug = (text: string): string => text.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const escape = (text: string): string => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -236,7 +237,30 @@ export function musicPage(path: string, catalogue: HubCatalogue, site: string): 
       type: "website",
       ...(lead ? { image: pictureOf(lead)! } : {}),
     },
-    body: `<h1>AI music, live and on demand</h1>${catalogue.genres.map((genre) => `<h2><a href="/music/genre/${slug(genre.genre)}">${escape(genre.genre)}</a></h2><ul>${genre.artists.map((one) => `<li><a href="${artistLink(one)}">${escape(one.name)}</a></li>`).join("")}</ul>`).join("")}`,
+    body: `<h1>AI music, live and on demand</h1>${catalogue.genres.map((genre) => `<h2><a href="/music/genre/${slug(genre.genre)}">${escape(genre.genre)}</a></h2><ul>${genre.artists.map((one) => `<li><a href="${artistLink(one)}">${escape(one.name)}</a></li>`).join("")}</ul>`).join("")}`
+      + (catalogue.members?.length ? `<h2>Broadcast by members</h2><ul>${catalogue.members.map((one) => `<li><a href="${escape(one.page)}">${escape(one.name)}</a>${one.artist ? `: ${escape(one.artist)}` : ""}</li>`).join("")}</ul>` : ""),
+  };
+}
+
+/** One station's page: its name, who the music is by, what is on. Null is "no such station". */
+export function stationPage(station: HubMemberStation | null, site: string): MusicPage {
+  if (!station) {
+    return {
+      status: 404,
+      head: { title: "No such station · nixamp music", description: "That station is not on nixamp music.", type: "website", noindex: true },
+      body: `<h1>No such station</h1><p><a href="/music">Everything on nixamp music</a></p>`,
+    };
+  }
+  const by = station.artist ? ` · ${station.artist}` : "";
+  const description = clip(station.description || `${station.name}${station.artist ? `, music by ${station.artist}` : ""}: a live station on nixamp. Free to listen.`, 200);
+  return {
+    status: 200,
+    head: {
+      title: `${station.name}${by} · nixamp music`, description, type: "music.radio_station",
+      ld: { "@context": "https://schema.org", "@type": "RadioStation", name: station.name, url: `${site}${station.page}`, description },
+    },
+    body: `<p><a href="/music">Music</a></p><h1>${escape(station.name)}</h1><p>${escape(description)}</p>`
+      + (station.nowPlaying ? `<p>On now: ${escape([station.nowPlaying.title, station.nowPlaying.artist].filter(Boolean).join(" · "))}</p>` : ""),
   };
 }
 

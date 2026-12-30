@@ -243,12 +243,12 @@ export function factsFor(input: FactSources): TrackFacts {
   if (copyright) {
     rights = { holder: copyright.replace(/^((\(c\)|\(p\)|©|℗|copyright)\s*)+/i, "").slice(0, 200), basis: "", note: "", license: holder?.license ?? "", source: "tag" };
   } else if (holder) {
-    rights = { holder: holder.name, basis: station.rights?.basis ?? "", note: "", license: holder.license, source: "holder" };
+    rights = { holder: holder.name, basis: station.rights && station.rights.basis !== "undeclared" ? station.rights.basis : "", note: "", license: holder.license, source: "holder" };
   } else if (input.share) {
     rights = { holder: input.share.by || "the person who shared it", basis: input.share.basis, note: input.share.note, license: input.share.basis === "creative-commons" || input.share.basis === "public-domain" ? input.share.note : "", source: "share" };
   } else if (input.aiTrack) {
     rights = { holder: "this station's owner", basis: "owned", note: station.rights?.note ?? "", license: "", source: "ai-radio" };
-  } else if (station.rights) {
+  } else if (station.rights && station.rights.basis !== "undeclared") {
     rights = { holder: "", basis: station.rights.basis, note: station.rights.note, license: "", source: "station" };
   } else {
     rights = { holder: "", basis: "", note: "", license: "", source: "" };

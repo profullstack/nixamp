@@ -392,6 +392,12 @@ export class StationRunner {
         this.scheduleRecovery(id);
         return false;
       }
+      // Stopped or deleted while it was starting: what came up is taken down again.
+      if (store.get(id)?.desired !== "running") {
+        this.stopping.add(channelId);
+        this.deps.channels.stop(channelId);
+        return false;
+      }
       this.startedAt.set(id, this.now());
       this.down.delete(id);
       this.deps.channels.keep(channelId);

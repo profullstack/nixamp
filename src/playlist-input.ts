@@ -170,7 +170,12 @@ export class PlaylistInputStream {
             files = fresh;
             order = orderFor(files);
             const where = last ? files.indexOf(last) : -1;
-            step = o.order ? 0 : where >= 0 ? where + 1 : Math.min(step, files.length);
+            // In the list's own order it goes on from there, so a station that is
+            // still being filled does not go back to its first song with every
+            // file that lands.
+            const inOrder = order.every((one, index) => one === index);
+            step = o.order && !inOrder ? 0 : where >= 0 ? where + 1 : o.order ? 0 : Math.min(step, files.length);
+            if (o.order && step >= files.length && played === 0) step = 0;
           }
         }
         // A film cut for a break is not the end of the list: it has more to play.

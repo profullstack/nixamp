@@ -248,10 +248,15 @@ export function rewriteResponse(response: ServerResponse, rewrite: (text: string
 
 /** The station's addresses and token, as /radio/<name> says them instead. */
 export function radioRewriter(station: { id: string; listenToken: string }, slug: string, buyFrom = ""): (text: string) => string {
+  return stationRewriter(station, `/radio/${slug}/`, buyFrom);
+}
+
+/** The same, for a station answered under any address of ours (`to` ends in a slash). */
+export function stationRewriter(station: { id: string; listenToken: string }, to: string, buyFrom = ""): (text: string) => string {
   const token = station.listenToken;
   const encoded = encodeURIComponent(token);
   return (text) => {
-    let out = text.split(`/api/v1/stations/${station.id}/`).join(`/radio/${slug}/`);
+    let out = text.split(`/api/v1/stations/${station.id}/`).join(to);
     // The store's links name this server; /radio/buy sends there without saying so.
     if (buyFrom) out = out.split(buyFrom).join(`${RADIO_BUY}?`);
     for (const one of new Set([encoded, token])) {

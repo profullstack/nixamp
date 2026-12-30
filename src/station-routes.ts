@@ -196,12 +196,14 @@ export function guideGroup(station: Station): GuideGroup {
 }
 
 /** What the public guide shows: public, listed stations, linked at this server's public address. */
-export function guideEntries(ctx: StationContext): Array<PublicStation & { page: string; m3u: string; group: GuideGroup; radio: string }> {
+export function guideEntries(ctx: StationContext): Array<PublicStation & { page: string; m3u: string; group: GuideGroup; radio: string; member?: true; artist?: string }> {
   const base = ctx.publicBase || ctx.base;
   // Its shareable page too: /radio/<name> on the guide's public address (radio-pages.ts).
   const radioBase = watchBase(base);
   const names = radioStations(ctx.store.list());
-  return [...names].map(([slug, one]) => ({ ...publicView(ctx, one), page: links(ctx, one, base).page, m3u: links(ctx, one, base).m3u, group: guideGroup(one), radio: `${radioBase}/radio/${slug}` }));
+  return [...names].map(([slug, one]) => ({ ...publicView(ctx, one), page: links(ctx, one, base).page, m3u: links(ctx, one, base).m3u, group: guideGroup(one), radio: `${radioBase}/radio/${slug}`,
+    // Handed over to be broadcast: nixamp.com/music lists it as a member's (music-hub.ts).
+    ...(one.handoff ? { member: true as const, artist: one.credit ?? "" } : {}) }));
 }
 
 export function ownerView(ctx: StationContext, station: Station): OwnerStation & { links: ReturnType<typeof links>; nowPlaying: string; sleeping: boolean } {
