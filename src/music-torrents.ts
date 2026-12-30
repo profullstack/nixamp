@@ -7,7 +7,9 @@
  * belongs on a /music page: an artist's, an album's, a genre's or a station's.
  *
  *   GET /api/v1/music/torrents?artist=<server>/<key>[&album=<key>] | genre=<slug> | station=<server>/<id> | all=1
+ *   GET /api/v1/music/torrents/<infohash>/files   what is inside one, read from its .torrent file
  */
+import { createHash } from "node:crypto";
 import type { HubCatalogue, HubMemberStation } from "./music-hub.ts";
 
 export const TORRENTS_FEED = "https://bittorrented.com/api/public/free-music";
@@ -91,6 +93,56 @@ export function offerFor(feed: Feed, catalogue: HubCatalogue, subject: TorrentSu
   return null;
 }
 
+export interface TorrentFile { path: string; bytes: number }
+
+/** The files a .torrent names, or null when it is not the torrent asked for. */
+export function torrentFiles(bytes: Uint8Array, infohash: string): TorrentFile[] | null {
+  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 0, info: [number, number] | null = null;
+  const until = (mark: string): string => {
+    const end = data.indexOf(mark, at);
+    if (end < 0 || end - at > 20) throw new Error("not a torrent");
+    const text = data.toString("latin1", at, end);
+    at = end + 1;
+    return text;
+  };
+  const value = (depth: number): unknown => {
+    const kind = String.fromCharCode(data[at] ?? 0);
+    if (depth > 12) throw new Error("not a torrent");
+    if (kind === "i") { at++; return Number(until("e")); }
+    if (kind === "l") { at++; const list: unknown[] = []; while (data[at] !== 0x65) list.push(value(depth + 1)); at++; return list; }
+    if (kind === "d") {
+      at++;
+      const map = new Map<string, unknown>();
+      while (data[at] !== 0x65) {
+        const key = String(value(depth + 1)), start = at;
+        map.set(key, value(depth + 1));
+        if (depth === 0 && key === "info") info = [start, at];
+      }
+      at++;
+      return map;
+    }
+    if (!/\d/.test(kind)) throw new Error("not a torrent");
+    const length = Number(until(":"));
+    if (!Number.isInteger(length) || at + length > data.length) throw new Error("not a torrent");
+    at += length;
+    return data.toString("utf8", at - length, at);
+  };
+  try {
+    const root = value(0);
+    const held = info as [number, number] | null;
+    if (!(root instanceof Map) || !held || createHash("sha1").update(data.subarray(...held)).digest("hex") !== infohash) return null;
+    const about = root.get("info") as Map<string, unknown>;
+    const files = about.get("files");
+    if (!Array.isArray(files)) return [{ path: String(about.get("name")), bytes: Number(about.get("length")) || 0 }];
+    return files.filter((one): one is Map<string, unknown> => one instanceof Map && !String(one.get("attr") ?? "").includes("p")).map((one) => ({
+      path: ((one.get("path") as unknown[] | undefined) ?? []).map(String).join("/"), bytes: Number(one.get("length")) || 0,
+    }));
+  } catch {
+    return null;
+  }
+}
+
 const FRESH_MS = 10 * 60_000;
 const STALE_MS = 24 * 60 * 60_000;
 
@@ -124,6 +176,23 @@ export class MusicTorrents {
       clearTimeout(timer);
     }
     return this.held && this.now() - this.held.at < STALE_MS ? this.held.feed : null;
+  }
+
+  private lists = new Map<string, Promise<TorrentFile[] | null>>();
+
+  /** What is inside one of the listed torrents. Kept for good: an infohash never changes what it names. */
+  async files(infohash: string): Promise<TorrentFile[] | null> {
+    const feed = await this.feed();
+    if (!feed?.torrents.some((one) => one.infohash === infohash)) return null;
+    const held = this.lists.get(infohash);
+    if (held) return held;
+    const url = new URL(`/free-music/torrent/${infohash}.torrent`, this.options.url ?? TORRENTS_FEED).href;
+    const asked = (this.options.fetcher ?? fetch)(url, { signal: AbortSignal.timeout(10_000) })
+      .then(async (answer) => (answer.ok ? torrentFiles(new Uint8Array(await answer.arrayBuffer()), infohash) : null))
+      .catch(() => null);
+    this.lists.set(infohash, asked);
+    void asked.then((files) => { if (!files) this.lists.delete(infohash); });
+    return asked;
   }
 
   async offer(catalogue: HubCatalogue, subject: TorrentSubject): Promise<TorrentOffer | null> {

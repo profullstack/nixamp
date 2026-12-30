@@ -276,6 +276,8 @@ export class MusicHub {
 
 const FILE = /^\/api\/v1\/music\/file\/([a-f0-9]{10})\/([a-f0-9]{10}\/(?:[a-f0-9]{8}\/(?:\d{1,3}\.(?:txt|mp4)|cover\.jpg)|artist\.md|members\/[a-z0-9-]{1,40}\.(?:md|jpg)))$/;
 
+const TORRENT_FILES = /^\/api\/v1\/music\/torrents\/([a-f0-9]{40})\/files$/;
+
 /** A station under this site's address: itself, or one of the things its own link opens. */
 const STATION = /^\/api\/v1\/music\/station\/([a-f0-9]{10})\/([a-z0-9]{10})(?:\/(stream|state|events|now|art|lyrics|clock|listen\.m3u))?$/;
 const STATION_PAGE = /^\/music\/station\/([a-f0-9]{10})\/([a-z0-9]{10})\/?$/;
@@ -307,7 +309,7 @@ export async function musicPageFor(hub: MusicHub, path: string): Promise<string>
 const MEMBER_JSON = /^\/api\/v1\/music\/member\/([a-f0-9]{10})\/([a-f0-9]{10})\/([a-z0-9-]{1,40})\.json$/;
 
 export function isMusicPath(path: string): boolean {
-  return path === "/music" || path.startsWith("/music/") || path === "/api/v1/music" || path === "/api/v1/music/torrents" || FILE.test(path) || MEMBER_JSON.test(path) || STATION.test(path) || path === "/api/v1/music/released" || path === "/api/v1/music/veo";
+  return path === "/music" || path.startsWith("/music/") || path === "/api/v1/music" || path === "/api/v1/music/torrents" || TORRENT_FILES.test(path) || FILE.test(path) || MEMBER_JSON.test(path) || STATION.test(path) || path === "/api/v1/music/released" || path === "/api/v1/music/veo";
 }
 
 export interface MusicRoutesContext {
@@ -390,6 +392,13 @@ export async function handleMusicRoutes(request: IncomingMessage, response: Serv
   }
   if (path === "/api/v1/music") {
     ctx.json(response, 200, await ctx.hub.catalogue());
+    return true;
+  }
+  const inside = TORRENT_FILES.exec(path);
+  if (inside) {
+    const files = await ctx.torrents?.files(inside[1]!) ?? null;
+    if (files) response.setHeader("cache-control", "public, max-age=86400");
+    ctx.json(response, files ? 200 : 404, files ? { files } : { error: "no file list for that" });
     return true;
   }
   if (path === "/api/v1/music/torrents") {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MusicTorrents, offerFor, readFeed } from "../src/music-torrents.ts";
+import { createHash } from "node:crypto";
+import { MusicTorrents, offerFor, readFeed, torrentFiles } from "../src/music-torrents.ts";
 import { renderMusicPage, stationPage, torrentSection } from "../src/music-seo.ts";
 import type { HubCatalogue, HubMemberStation } from "../src/music-hub.ts";
 
@@ -65,4 +66,22 @@ test("the feed is kept while its site is down, for a day, and never asked in a b
   assert.equal(calls, 2);
   now += 25 * 60 * 60_000;
   assert.equal(await torrents.feed(), null);
+});
+
+test("a torrent's files are read from the torrent itself, once, and only for a listed one", async () => {
+  const str = (text: string): string => `${Buffer.byteLength(text)}:${text}`;
+  const info = `d5:filesld6:lengthi5e4:pathl${str("2026 - Þing")}${str("001. Song.mp3")}eed6:lengthi7e4:pathl${str("cover.jpg")}eee4:name${str("Band")}e`;
+  const bytes = Buffer.from(`d8:announce3:abc4:info${info}e`);
+  const infohash = createHash("sha1").update(info).digest("hex");
+  const files = [{ path: "2026 - Þing/001. Song.mp3", bytes: 5 }, { path: "cover.jpg", bytes: 7 }];
+  assert.deepEqual(torrentFiles(bytes, infohash), files);
+  assert.equal(torrentFiles(bytes, hash(1)), null, "another torrent's bytes");
+  for (const bad of ["", "d", "l", "d4:info", "i99999999999999999999999999", "9999:x", "<html>"]) assert.equal(torrentFiles(Buffer.from(bad), infohash), null, bad);
+  const asked: string[] = [];
+  const listed = { ...body, torrents: [{ ...torrent(1, "Þrøngva", "album", "x"), infohash, magnet: `magnet:?xt=urn:btih:${infohash}` }] };
+  const torrents = new MusicTorrents({ fetcher: (async (url: string) => { asked.push(url); return url.endsWith(".torrent") ? new Response(bytes) : Response.json(listed); }) as unknown as typeof fetch });
+  assert.deepEqual(await torrents.files(infohash), files);
+  assert.deepEqual(await torrents.files(infohash), files);
+  assert.equal(await torrents.files(hash(9)), null);
+  assert.deepEqual(asked.slice(1), [`https://bittorrented.com/free-music/torrent/${infohash}.torrent`]);
 });
