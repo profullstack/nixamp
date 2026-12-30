@@ -137,6 +137,31 @@ function copyButton(label: string, what: string, text: string): HTMLButtonElemen
   return button;
 }
 
+/** What is inside a torrent, by folder: asked for when it is first opened. */
+function fileList(torrent: Torrent): HTMLElement {
+  const body = el("div", { class: "files", role: "status" }, "Loading the files…");
+  const box = el("details", {}, el("summary", { "aria-label": `Files in ${torrent.name}` }, "Files"), body);
+  let asked = false;
+  box.addEventListener("toggle", () => {
+    if (!box.open || asked) return;
+    asked = true;
+    void fetch(`/api/v1/music/torrents/${torrent.infohash}/files`).then(async (r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const { files } = (await r.json()) as { files: Array<{ path: string; bytes: number }> };
+      const folders = new Map<string, HTMLElement[]>();
+      for (const one of files) {
+        const cut = one.path.lastIndexOf("/") + 1;
+        const folder = one.path.slice(0, cut).replace(/\/$/, "");
+        const size = one.bytes >= 1024 ** 2 ? `${(one.bytes / 1024 ** 2).toFixed(1)} MiB` : `${Math.max(1, Math.round(one.bytes / 1024))} KiB`;
+        folders.set(folder, [...(folders.get(folder) ?? []), el("li", {}, el("span", {}, one.path.slice(cut)), el("small", {}, size))]);
+      }
+      box.querySelector("summary")!.textContent = `Files (${files.length})`;
+      body.replaceChildren(...[...folders].flatMap(([folder, rows]) => [folder ? el("h3", {}, folder) : null, el("ul", {}, ...rows)]).filter((one) => one !== null));
+    }).catch(() => { asked = false; body.textContent = "Could not load the files. Close this and open it again."; });
+  });
+  return box;
+}
+
 /**
  * This page's music as torrents, and the offer to be paid for seeding it
  * (music-torrents.ts; music-seo.ts writes the same section for crawlers).
@@ -159,7 +184,8 @@ function torrentsPanel(ask: Record<string, string>): HTMLElement {
         el("div", { class: "actions" },
           el("a", { class: "btn ghost", href: one.magnet, "aria-label": `Open the magnet link: ${one.name}` }, "Open magnet"),
           copyButton("Copy magnet", one.name, one.magnet),
-          copyButton("Copy infohash", one.name, one.infohash))))),
+          copyButton("Copy infohash", one.name, one.infohash)),
+        fileList(one)))),
       el("p", { class: "muted" }, "Free to download and share for personal use, unchanged and with the artist credited. ℗ Profullstack, Inc."));
     panel.hidden = false;
   }).catch(() => undefined);

@@ -141,9 +141,17 @@ fieldset.alerts .phone input { flex: 1 1 180px; min-width: 0; padding: 8px; bord
 .earn > div { flex: 1 1 280px; }
 .earn h2 { margin: 0 0 4px; }
 .earn p { margin: 0; color: var(--muted); max-width: 62ch; }
-.torrent-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 12px; }
+.torrent-list { list-style: none; margin: 0; padding: 0; display: grid; align-items: start; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 12px; }
 .torrent-list li { min-width: 0; background: var(--card); border: 1px solid var(--edge); border-radius: 12px; padding: 14px; }
 .torrent-list strong { display: block; overflow-wrap: anywhere; }
 .torrent-list small, .torrent-list .hash span { color: var(--muted); }
 .torrent-list .hash { margin: 6px 0 0; font-size: .85rem; }
 .torrent-list code { overflow-wrap: anywhere; user-select: all; }
+.torrent-list details { margin-top: 12px; border-top: 1px solid var(--edge); padding-top: 4px; }
+.torrent-list summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+.torrent-list .files { max-height: 340px; overflow-y: auto; font-size: .85rem; color: var(--muted); }
+.torrent-list .files h3 { margin: 8px 0 4px; font-size: .85rem; color: var(--fg); overflow-wrap: anywhere; }
+.torrent-list .files ul { list-style: none; margin: 0; padding: 0; }
+.torrent-list .files li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px 4px 0; border: 0; border-radius: 0; background: none; }
+.torrent-list .files li span { color: var(--fg); overflow-wrap: anywhere; min-width: 0; }
+.torrent-list .files li small { white-space: nowrap; }
