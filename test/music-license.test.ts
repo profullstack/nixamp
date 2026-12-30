@@ -15,6 +15,11 @@ function fakeDb() {
       const sql = text.replace(/\s+/g, " ").trim();
       if (sql.startsWith("CREATE")) return { rows: [] };
       if (sql.startsWith("INSERT INTO music_licenses")) {
+        if (sql.includes("ON CONFLICT (id) DO NOTHING")) {
+          if (rows.some((r) => r["id"] === params[0])) return { rows: [] };
+          rows.push({ ...Object.fromEntries(COLUMNS.map((name, at) => [name, params[at]])), status: "pending", paid_at: null, expires_at: null });
+          return { rows: [{ id: params[0] }] };
+        }
         rows.push({ ...Object.fromEntries(COLUMNS.map((name, at) => [name, params[at]])), status: "pending", paid_at: null, expires_at: null });
         return { rows: [] };
       }
@@ -132,4 +137,51 @@ test("the pages: a licence form per tier, the terms, a public check that does no
   for (const one of licenseTerms("Profullstack, Inc.", "https://nixamp.com")) assert.ok(terms.body.includes(one.heading), one.heading);
   assert.match(terms.body, /Content ID/);
   assert.equal((await ask("/license/NXL-AAAA-BBBB")).status, 404);
+});
+
+test("a Catalog pass can be given for seeding: once per reference, active for a year, checkable, with no payment", async () => {
+  const { licenses, payments, db } = setup();
+  const earned = { reference: "seeder:42", email: "Seeder@Home.example", licensee: "Sam Seeder" };
+  const [one, two] = await Promise.all([licenses.grant(earned), licenses.grant(earned)]);
+  const again = await licenses.grant({ ...earned, email: "else@where.example" });
+  assert.equal(db.rows.length, 1);
+  assert.deepEqual([one.created, two.created, again.created], [true, false, false]);
+  assert.equal(again.license.code, one.license.code);
+  assert.equal(payments.length, 0);
+  const seen = await licenses.byCode(one.license.code);
+  assert.ok(seen);
+  assert.deepEqual([seen.tier, seen.kind, seen.amountCents, seen.email, seen.expiresAt - seen.paidAt], ["catalog", "catalog", 0, "seeder@home.example", 365 * 24 * 3600_000]);
+  assert.equal(licenses.view(seen, false)["active"], true);
+  assert.ok(await licenses.get(one.license.id, one.license.token));
+  await assert.rejects(licenses.grant({ ...earned, reference: "" }), /earned the pass/);
+  await assert.rejects(licenses.grant({ ...earned, reference: "seeder:43", email: "no" }), /email/);
+});
+
+test("the grant call and the seeding offer exist only where they are set up", async () => {
+  const { licenses, db } = setup();
+  const ask = async (path: string, method: string, extra: object, token = "") => {
+    let status = 0;
+    let body = "";
+    const response = { headersSent: false, setHeader: () => undefined, writeHead: (code: number) => { status = code; return response; }, end: (text?: string) => { body = String(text ?? ""); } };
+    const url = new URL(path, "https://nixamp.com");
+    await handleLicenseRoutes({ method, url: path, headers: token ? { authorization: `Bearer ${token}` } : {} } as never, response as never, url.pathname, url,
+      { licenses, account: async () => null, json: (res, code, value) => { status = code; body = JSON.stringify(value); void res; },
+        readBody: async () => JSON.stringify({ reference: "seeder:7", email: "a@b.example", licensee: "Ann" }), serverId: () => "f5fd7d9747", site: "https://nixamp.com", ...extra });
+    return { status, body };
+  };
+  const path = "/api/v1/licenses/grant";
+  assert.equal((await ask(path, "POST", {}, "anything")).status, 404);
+  assert.equal((await ask(path, "POST", { grantToken: "" }, "")).status, 404);
+  assert.equal((await ask(path, "POST", { grantToken: "right" }, "wrong")).status, 404);
+  assert.equal((await ask(path, "POST", { grantToken: "right" })).status, 404);
+  assert.equal(db.rows.length, 0);
+  const made = await ask(path, "POST", { grantToken: "right" }, "right");
+  assert.equal(made.status, 201);
+  assert.match(made.body, /NXL-/);
+  assert.equal((await ask(path, "POST", { grantToken: "right" }, "right")).status, 200);
+
+  const offer = "https://bittorrented.com/free-music/seed";
+  assert.doesNotMatch((await ask("/license?kind=catalog", "GET", {})).body, /seed-offer/);
+  assert.match((await ask("/license?kind=catalog", "GET", { seedOffer: offer })).body, /Want it free\?.*free-music\/seed/s);
+  assert.doesNotMatch((await ask("/license?server=f5fd7d9747&kind=song&artist=0243b45872&album=aaaa1111&n=1", "GET", { seedOffer: offer })).body, /seed-offer/);
 });

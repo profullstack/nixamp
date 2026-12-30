@@ -15,7 +15,7 @@
  * serves them at /license/terms); each licence records the version it was sold
  * under. Paid through nixamp.com's CoinPay business like the store.
  */
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Db, Support } from "./support.ts";
 import { SupportError, coinOf } from "./support.ts";
 import type { MusicStore } from "./music-store.ts";
@@ -75,6 +75,12 @@ export interface License {
   paidAt: number;
   /** The catalogue pass only: when new projects stop being covered. 0 is never. */
   expiresAt: number;
+}
+
+/** The same uuid for the same text, shaped like the random ones the links carry. */
+function uuidOf(text: string): string {
+  const hex = createHash("sha256").update(text).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 /** A licence code: unambiguous letters and digits, for reading out or typing in. */
@@ -216,6 +222,33 @@ export class MusicLicenses {
     [id, code, token, email, account?.id ?? "", licensee, project, httpsUrl(input["projectUrl"]), quote.tier, quote.kind, quote.server, quote.artist, quote.album, quote.n,
       quote.title, quote.artistName, quote.creditUrl, quote.amountCents, coinOf(input["coin"]), checkout.paymentId, TERMS_VERSION, new Date(this.now())]);
     return { url: checkout.url, id, token, code };
+  }
+
+  /**
+   * A Catalog pass given, not sold: what somebody earns by seeding the whole
+   * catalogue for a year (bittorrented.com/free-music/seed), which keeps the
+   * record of the seeding and asks for this. `reference` names what earned it;
+   * asking again with the same one answers with the same pass and mails nothing.
+   */
+  async grant(input: Record<string, unknown>): Promise<{ license: License; created: boolean }> {
+    const reference = clean(input["reference"], 120);
+    if (reference.length < 4) throw new SupportError("Say what earned the pass, in reference.", 400, "reference_required");
+    const email = clean(input["email"], 254).toLowerCase();
+    if (!EMAIL.test(email)) throw new SupportError("Give the email the licence should go to.", 400, "invalid_email");
+    const licensee = clean(input["licensee"], 120);
+    if (licensee.length < 2) throw new SupportError("Say who the licence is for.", 400, "licensee_required");
+    const quote = await this.quote({ kind: "catalog" });
+    await this.ready();
+    // The id comes from the reference, so two requests at once cannot make two passes.
+    const id = uuidOf(`music-license-grant:${reference}`);
+    const made = await this.options.db.query(`INSERT INTO music_licenses (id, code, token, email, user_id, licensee, project, project_url, tier, kind, server, artist, album, n,
+      title, artist_name, credit_url, amount_cents, coin, payment_id, terms, created_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (id) DO NOTHING RETURNING id`,
+    [id, newCode(), randomUUID().replace(/-/g, ""), email, "", licensee, clean(input["project"], 160) || licensee, httpsUrl(input["projectUrl"]), quote.tier, quote.kind, "", "", "", 0,
+      quote.title, quote.artistName, quote.creditUrl, 0, "", `grant:${reference}`, TERMS_VERSION, new Date(this.now())]);
+    const license = await this.paid(id);
+    if (!license) throw new SupportError("The pass could not be made; ask again.", 500, "internal");
+    return { license, created: made.rows.length > 0 };
   }
 
   /** The licensee's own page: the certificate once paid. */

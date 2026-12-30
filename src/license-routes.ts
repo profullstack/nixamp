@@ -9,19 +9,22 @@
  *   POST /api/v1/licenses/checkout                            {tier, kind, server?, artist?, album?, n?, licensee, project, projectUrl?, email, coin, agree} -> {url}
  *   GET  /api/v1/licenses/NXL-XXXX-XXXX                       the check, as JSON
  *   GET  /api/v1/licenses                                     the signed-in account's licences
+ *   POST /api/v1/licenses/grant                               {reference, email, licensee, project?}: a Catalog pass earned by
+ *                                                             seeding; bearer NIXAMP_LICENSE_GRANT_TOKEN, no such route without it
  */
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LICENSE_PRICES, TERMS_VERSION, TIER_NAMES, TIER_USE, licenseTerms, type License, type MusicLicenses, type Quote, type Tier } from "./music-license.ts";
 import { SupportError, paidIn, payUrl } from "./support.ts";
 
 const CHECK = /^\/license\/(NXL-[A-Z2-9]{4}-[A-Z2-9]{4})$/;
 const CHECK_JSON = /^\/api\/v1\/licenses\/(NXL-[A-Z2-9]{4}-[A-Z2-9]{4})$/;
+const GRANT = "/api/v1/licenses/grant";
 const CERTIFICATE = /^\/licenses\/([0-9a-f-]{36})$/;
 
 export function isLicensePath(path: string): boolean {
   return path === "/license" || path === "/license/terms" || CHECK.test(path) || CERTIFICATE.test(path)
-    || path === "/api/v1/licenses/checkout" || path === "/api/v1/licenses" || CHECK_JSON.test(path);
+    || path === GRANT || path === "/api/v1/licenses/checkout" || path === "/api/v1/licenses" || CHECK_JSON.test(path);
 }
 
 export interface LicenseRoutesContext {
@@ -32,6 +35,10 @@ export interface LicenseRoutesContext {
   /** The opaque id a server goes by in nixamp.com's addresses. */
   serverId: (base: string) => string;
   site: string;
+  /** What a grant has to carry. Empty: nobody can ask for one. */
+  grantToken?: string;
+  /** Where a pass can be earned by seeding (NIXAMP_SEED_OFFER_URL). Empty: not offered. */
+  seedOffer?: string;
 }
 
 const escape = (text: string): string => text.replace(/[&<>"']/g, (one) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[one]!);
@@ -181,7 +188,9 @@ export async function handleLicenseRoutes(request: IncomingMessage, response: Se
 </form>
 <p id="status" role="status" aria-live="polite"></p>
 <small>Payments go through <a href="https://coinpayportal.com">CoinPay</a> to nixamp.com: pick any coin, or PayPal, on CoinPay's page. You get a certificate with a licence code that anybody can check at ${escape(ctx.site)}/license/&lt;code&gt;.</small>
-</div>`, { data: JSON.stringify({ kind: quote.kind, ...(quote.kind === "catalog" ? {} : { server: ctx.serverId(quote.server), artist: quote.artist, album: quote.album, n: quote.n }) }) }), method);
+</div>${quote.kind === "catalog" && ctx.seedOffer ? `<div class="card" id="seed-offer"><h2>Want it free?</h2>
+<p>Seed the whole catalogue from your own computer for a year and this pass is yours, plus a share of our monthly seeder pool. Free to join: all you need is internet and about 8 GB of disk.</p>
+<a class="go" href="${escape(ctx.seedOffer)}">Seed the catalogue</a></div>` : ""}`, { data: JSON.stringify({ kind: quote.kind, ...(quote.kind === "catalog" ? {} : { server: ctx.serverId(quote.server), artist: quote.artist, album: quote.album, n: quote.n }) }) }), method);
       return true;
     }
     if (path === "/license/terms" && (method === "GET" || method === "HEAD")) {
@@ -218,6 +227,24 @@ export async function handleLicenseRoutes(request: IncomingMessage, response: Se
       const license = await licenses.byCode(checkJson[1]!);
       response.setHeader("access-control-allow-origin", "*");
       ctx.json(response, license ? 200 : 404, license ? { license: licenses.view(license, false) } : { error: "no such licence", code: "not_found" });
+      return true;
+    }
+    if (path === GRANT) {
+      const given = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
+      const same = (a: string, b: string): boolean => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+      if (!ctx.grantToken || method !== "POST" || !same(given, ctx.grantToken)) {
+        ctx.json(response, 404, { error: "no such endpoint", code: "not_found" });
+        return true;
+      }
+      let input: Record<string, unknown>;
+      try {
+        input = JSON.parse(await ctx.readBody(request)) as Record<string, unknown>;
+      } catch {
+        ctx.json(response, 400, { error: "the body is not JSON", code: "bad_json" });
+        return true;
+      }
+      const { license, created } = await licenses.grant(input);
+      ctx.json(response, created ? 201 : 200, { license: licenses.view(license, true), created });
       return true;
     }
     if (path === "/api/v1/licenses/checkout" && method === "POST") {
