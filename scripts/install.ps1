@@ -50,6 +50,7 @@ $Arch = switch ($env:PROCESSOR_ARCHITECTURE) {
   default { 'x64' }
 }
 
+$pinned = [bool]$Version
 if (-not $Version) {
   try {
     $latest = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest"
@@ -59,11 +60,33 @@ if (-not $Version) {
   }
 }
 
+# A release can be the CLI's alone, with the desktop builds to follow. The app
+# then comes from the newest release that has it, and the CLI is the latest
+# either way.
+$appVersion = $Version
+if (-not $CliOnly -and -not $pinned -and -not $env:NIXAMP_RELEASE_BASE) {
+  try {
+    # nixamp.com knows. GitHub's API is the second choice: it answers an address
+    # 60 times an hour, and an office or a phone network shares one.
+    $found = $null
+    try {
+      if ("$(Invoke-RestMethod "$Site/download/versions")" -match "(?m)^win-$Arch (\d+\.\d+\.\d+)\r?$") { $found = $Matches[1] }
+    } catch { }
+    if (-not $found) { $found = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases?per_page=30" | ForEach-Object { $_ } |
+      Where-Object { $_.tag_name -match '^v\d+\.\d+\.\d+$' -and ($_.assets.name -contains "nixamp-$($_.tag_name.Substring(1))-win-$Arch.zip") } |
+      ForEach-Object { [version]$_.tag_name.Substring(1) } | Sort-Object -Descending | Select-Object -First 1 }
+    if ($found) { $appVersion = "$found" }
+  } catch {
+    # Not known: the latest is tried, and what happens then is said below.
+  }
+}
+
 $Base = if ($env:NIXAMP_RELEASE_BASE) {
   $env:NIXAMP_RELEASE_BASE
 } else {
   "https://github.com/$Repo/releases/download/v$Version"
 }
+$AppBase = if ($env:NIXAMP_RELEASE_BASE) { $Base } else { "https://github.com/$Repo/releases/download/v$appVersion" }
 
 $Bin = Join-Path $Prefix 'bin'
 $Share = Join-Path $Prefix 'share'
@@ -84,20 +107,53 @@ $method = 'cli-tarball'
 $appDir = Join-Path $Share 'app'
 $cliDir = $null
 $runtime = $null
+$keep = $false
+
+# --- the CLI bundle -----------------------------------------------------------
+
+# Pure JavaScript, so one bundle runs everywhere a Node does. Fetched first and
+# for everybody: an app install gets it too, in place of the CLI the app was
+# packed with. That one is as old as the app and, up to and including 0.82.1, is
+# missing packages: the `nixamp` command stopped at its first import.
+$asset = "nixamp-cli-$Version.tar.gz"
+Write-Host 'Downloading the CLI...'
+$tarball = Join-Path $work 'cli.tar.gz'
+try {
+  Invoke-WebRequest "$Base/$asset" -OutFile $tarball
+} catch {
+  Fail "could not download $Base/$asset"
+}
+
+function Put-Cli($dir) {
+  if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  # bsdtar has shipped in Windows since 1809 and reads gzip, so there is no
+  # third-party unpacker to ask for.
+  tar -xzf $tarball -C $dir --strip-components=1
+  if ($LASTEXITCODE -ne 0) { Fail 'could not unpack the CLI.' }
+}
 
 # --- the app ------------------------------------------------------------------
 
 if (-not $CliOnly) {
-  $asset = "nixamp-$Version-win-$Arch.zip"
-  Write-Host 'Downloading the app...'
+  $asset = "nixamp-$appVersion-win-$Arch.zip"
+  Write-Host "Downloading the app ($appVersion)..."
   try {
-    Invoke-WebRequest "$Base/$asset" -OutFile (Join-Path $work 'app.zip')
+    try {
+      Invoke-WebRequest "$AppBase/$asset" -OutFile (Join-Path $work 'app.zip')
+    } catch {
+      # Somebody who has the app and updates it is not left with a CLI in its
+      # place because a download failed: nothing has been replaced yet.
+      if (Test-Path (Join-Path $appDir 'nixamp.exe')) { $keep = $true }
+      throw
+    }
     if (Test-Path $appDir) { Remove-Item -Recurse -Force $appDir }
     New-Item -ItemType Directory -Force -Path $appDir | Out-Null
     Expand-Archive -Path (Join-Path $work 'app.zip') -DestinationPath $appDir -Force
     $method = 'windows-app'
     $cliDir = Join-Path $appDir 'resources\cli'
     $runtime = Join-Path $appDir 'nixamp.exe'
+    Put-Cli $cliDir
 
     # A Start menu shortcut, which is what the NSIS installer would give you,
     # done without touching anything outside the profile.
@@ -110,6 +166,7 @@ if (-not $CliOnly) {
     $link.Save()
     $paths.Add($menu)
   } catch {
+    if ($keep) { Fail "could not get the app for windows-$Arch at $appVersion; nothing was changed. Try again later, or pass -CliOnly for the CLI alone." }
     Write-Host "  the app could not be installed ($($_.Exception.Message)); installing the CLI only."
     $CliOnly = $true
     $method = 'cli-tarball'
@@ -119,23 +176,10 @@ if (-not $CliOnly) {
 # --- the CLI ------------------------------------------------------------------
 
 if ($method -eq 'cli-tarball') {
-  # Pure JavaScript, so one bundle runs everywhere a Node does.
-  $asset = "nixamp-cli-$Version.tar.gz"
-  Write-Host 'Downloading the CLI...'
-  $tarball = Join-Path $work 'cli.tar.gz'
-  try {
-    Invoke-WebRequest "$Base/$asset" -OutFile $tarball
-  } catch {
-    Fail "could not download $Base/$asset"
-  }
-
+  # Nothing of a half-finished app install is used.
+  $runtime = $null
   $cliDir = Join-Path $Share 'cli'
-  if (Test-Path $cliDir) { Remove-Item -Recurse -Force $cliDir }
-  New-Item -ItemType Directory -Force -Path $cliDir | Out-Null
-  # bsdtar has shipped in Windows since 1809 and reads gzip, so there is no
-  # third-party unpacker to ask for.
-  tar -xzf $tarball -C $cliDir --strip-components=1
-  if ($LASTEXITCODE -ne 0) { Fail 'could not unpack the CLI.' }
+  Put-Cli $cliDir
 
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Write-Host '  note: no app was installed, so the CLI needs Node 24 or newer. It was not found.'

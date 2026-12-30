@@ -68,6 +68,7 @@ test("the latest release is read from github.com's redirect, not the rate-limite
     calls += 1;
     asked.push(String(url));
     if (fail) throw new Error("offline");
+    if (String(url).includes("/download/")) return new Response(null, { status: 302, headers: { location: "https://objects.example/x" } });
     return new Response(null, { status: 302, headers: { location: "https://github.com/profullstack/nixamp/releases/tag/v0.65.1" } });
   }) as unknown as typeof fetch;
   const latest = latestRelease(fetcher, () => now);
@@ -75,14 +76,34 @@ test("the latest release is read from github.com's redirect, not the rate-limite
   assert.equal(first?.tag_name, "v0.65.1");
   assert.equal(desktopAsset(first, "mac-arm64"), `${RELEASES}/download/v0.65.1/nixamp-0.65.1-mac-arm64.dmg`);
   assert.equal(desktopAsset(first, "linux-x64"), `${RELEASES}/download/v0.65.1/nixamp-0.65.1-linux-x86_64.AppImage`);
-  assert.deepEqual(asked, [`${RELEASES}/latest`]);
+  assert.equal(asked[0], `${RELEASES}/latest`);
+  assert.equal(calls, 1 + DESKTOP_TARGETS.length, "one look at each file, and no feed when they are all there");
+  assert.ok(!asked.some((one) => one.includes("api.github.com")));
   now = 60_000;
   await latest();
-  assert.equal(calls, 1);
+  assert.equal(calls, 1 + DESKTOP_TARGETS.length);
   fail = true;
   now = 11 * 60_000;
   assert.equal((await latest())?.tag_name, "v0.65.1");
-  assert.equal(calls, 2);
+  assert.equal(calls, 2 + DESKTOP_TARGETS.length);
+});
+
+test("a release without desktop files does not take the downloads with it: each platform gets the newest build there is", async () => {
+  const has: Record<string, (suffix: string) => boolean> = {
+    "v0.83.0": () => false, "v0.82.1": (suffix) => !suffix.includes("win"), "v0.82.0": () => true, "v0.9.9": () => true,
+  };
+  const fetcher = (async (url: string | URL) => {
+    const at = String(url);
+    if (at.endsWith("/latest")) return new Response(null, { status: 302, headers: { location: `${RELEASES}/tag/v0.83.0` } });
+    if (at.includes(".atom")) return new Response(["v0.9.9", "v0.83.0", "v0.82.0", "v0.82.1", "nightly"].map((tag) => `<link href="${RELEASES}/tag/${tag}"/>`).join(""));
+    const [, tag, name] = /\/download\/(v[^/]+)\/(.+)$/.exec(at)!;
+    return new Response(null, { status: has[tag!]!(name!) ? 302 : 404 });
+  }) as unknown as typeof fetch;
+  const release = await latestRelease(fetcher)();
+  assert.equal(release?.tag_name, "v0.82.1");
+  assert.equal(desktopAsset(release, "mac-arm64"), `${RELEASES}/download/v0.82.1/nixamp-0.82.1-mac-arm64.dmg`);
+  assert.equal(desktopAsset(release, "win-x64"), `${RELEASES}/download/v0.82.0/nixamp-0.82.0-win-x64.exe`);
+  assert.equal(release?.assets.length, DESKTOP_TARGETS.length);
 });
 
 test("the routes: text, JSON, the download page, a redirect per platform, and nothing else", async () => {
@@ -131,6 +152,10 @@ test("the routes: text, JSON, the download page, a redirect per platform, and no
     const mac = await fetch(`${base}/download/mac-arm64`, { redirect: "manual" });
     assert.equal(mac.status, 302);
     assert.equal(mac.headers.get("location"), `${RELEASES}/download/v0.63.3/nixamp-0.63.3-mac-arm64.dmg`);
+
+    // What the installers read, one platform a line.
+    const versions = await (await fetch(`${base}/download/versions`)).text();
+    assert.ok(versions.includes("linux-x64 0.63.3\n") && versions.includes("win-arm64 0.63.3\n"), versions);
 
     // GitHub unreachable: the releases page, never a dead link.
     known = null;

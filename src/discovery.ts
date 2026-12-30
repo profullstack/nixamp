@@ -78,32 +78,69 @@ export function desktopAsset(release: Release | null, target: string): string | 
   return release.assets.find((asset) => asset.name.startsWith("nixamp-") && asset.name.endsWith(spec.suffix))?.browser_download_url ?? null;
 }
 
+/** How far back a desktop build is looked for: pages of ten releases. */
+const RELEASE_PAGES = 3;
+
+const newestFirst = (a: string, b: string): number => {
+  const [x, y] = [a, b].map((tag) => tag.slice(1).split(".").map(Number)) as [number[], number[]];
+  return y[0]! - x[0]! || y[1]! - x[1]! || y[2]! - x[2]!;
+};
+
 /**
- * The latest published release, from where github.com/.../releases/latest
- * redirects (the tag), asked at most every ten minutes. Not the REST API: its
- * 60 an hour unauthenticated are shared by every site on the box, and ran out.
- * The installers are named by version (release.yml), and a release is only
- * published once every one of them is attached. A failed ask keeps the last
- * answer; with none, the downloads fall back to the releases page.
+ * The desktop installers to hand out: for each platform, the one on the newest
+ * release that really has it. A release can be the CLI's alone (0.83.0 was),
+ * and a link made from its version would be a 404. `tag_name` is the newest
+ * release any of them came from.
+ *
+ * Read from where github.com/.../releases/latest redirects, a HEAD for each
+ * file and, only when one is missing, the releases feed; asked at most every
+ * ten minutes. Not the REST API: its 60 an hour unauthenticated are shared by
+ * every site on the box, and ran out. A failed ask keeps the last answer; with
+ * none, the downloads fall back to the releases page.
  */
 export function latestRelease(fetcher: typeof fetch = fetch, now: () => number = Date.now): () => Promise<Release | null> {
   let kept: { at: number; release: Release | null } = { at: -Infinity, release: null };
+  let asking: Promise<Release | null> | null = null;
+  const ask = (url: string, method: "HEAD" | "GET"): Promise<Response> =>
+    fetcher(url, { method, redirect: "manual", headers: { "user-agent": "nixamp.com" }, signal: AbortSignal.timeout(8_000) });
+  const look = async (): Promise<Release> => {
+    const response = await ask(`${RELEASES}/latest`, "HEAD");
+    const latest = /\/releases\/tag\/(v\d+\.\d+\.\d+)$/.exec(response.headers.get("location") ?? "")?.[1];
+    if (!latest) throw new Error(`no release tag (HTTP ${response.status})`);
+    const found = new Map<string, ReleaseAsset>();
+    let newest = "";
+    const search = async (tag: string): Promise<boolean> => {
+      await Promise.all(DESKTOP_TARGETS.filter((one) => !found.has(one.target)).map(async (one) => {
+        const name = `nixamp-${tag.slice(1)}${one.suffix}`;
+        const url = `${RELEASES}/download/${tag}/${name}`;
+        // A file that is there redirects to where it is stored.
+        const { status } = await ask(url, "HEAD");
+        if (status === 200 || (status >= 300 && status < 400)) found.set(one.target, { name, browser_download_url: url });
+        else if (status !== 404) throw new Error(`HTTP ${status} for ${name}`);
+      }));
+      if (!newest && found.size > 0) newest = tag;
+      return found.size === DESKTOP_TARGETS.length;
+    };
+    const release = (): Release => ({ tag_name: newest || latest, assets: DESKTOP_TARGETS.map((one) => found.get(one.target)).filter((one): one is ReleaseAsset => one !== undefined) });
+    if (await search(latest)) return release();
+    let after = "";
+    for (let page = 0; page < RELEASE_PAGES; page++) {
+      const feed = await (await ask(`${RELEASES}.atom${after ? `?after=${after}` : ""}`, "GET")).text();
+      const tags = [...new Set([...feed.matchAll(/\/releases\/tag\/(v\d+\.\d+\.\d+)"/g)].map((one) => one[1]!))].sort(newestFirst);
+      if (tags.length === 0) break;
+      for (const tag of tags) if (tag !== latest && newestFirst(tag, latest) > 0 && await search(tag)) return release();
+      after = tags[tags.length - 1]!;
+    }
+    return release();
+  };
   return async () => {
     if (now() - kept.at < 10 * 60_000) return kept.release;
-    try {
-      const response = await fetcher(`${RELEASES}/latest`, { method: "HEAD", redirect: "manual", headers: { "user-agent": "nixamp.com" }, signal: AbortSignal.timeout(8_000) });
-      const tag = /\/releases\/tag\/(v\d+\.\d+\.\d+)$/.exec(response.headers.get("location") ?? "")?.[1];
-      if (!tag) throw new Error(`no release tag (HTTP ${response.status})`);
-      const version = tag.slice(1);
-      const assets = DESKTOP_TARGETS.map((one) => {
-        const name = `nixamp-${version}${one.suffix}`;
-        return { name, browser_download_url: `${RELEASES}/download/${tag}/${name}` };
-      });
-      kept = { at: now(), release: { tag_name: tag, assets } };
-    } catch {
-      kept = { at: now(), release: kept.release };
-    }
-    return kept.release;
+    asking ??= look().catch(() => kept.release).then((release) => {
+      kept = { at: now(), release };
+      asking = null;
+      return release;
+    });
+    return asking;
   };
 }
 
@@ -306,6 +343,13 @@ export async function handleDiscovery(request: IncomingMessage, response: Server
     return true;
   }
   const target = path.slice("/download/".length);
+  // For the installers: which version has a desktop build for each platform, one a line.
+  if (target === "versions") {
+    const release = await ctx.release();
+    const lines = DESKTOP_TARGETS.map((one) => [one.target, /\/download\/v(\d+\.\d+\.\d+)\//.exec(desktopAsset(release, one.target) ?? "")?.[1]]).filter(([, version]) => version);
+    send(response, 200, "text/plain; charset=utf-8", lines.map((one) => `${one.join(" ")}\n`).join(""), method);
+    return true;
+  }
   if (!DESKTOP_TARGETS.some((one) => one.target === target)) {
     ctx.json(response, 404, { error: `no such download; one of ${DESKTOP_TARGETS.map((one) => one.target).join(", ")}` });
     return true;

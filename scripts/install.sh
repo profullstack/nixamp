@@ -21,6 +21,9 @@ SITE="${NIXAMP_SITE:-https://nixamp.com}"
 PREFIX="${NIXAMP_PREFIX:-$HOME/.local}"
 VERSION="${NIXAMP_VERSION:-}"
 WANT_DESKTOP=auto
+# Asked for by name (--desktop, which `nixamp update` passes for a desktop
+# install), rather than guessed from the session.
+DESKTOP_ASKED=no
 # The port `nixamp serve` listens on unless told otherwise, which is the one
 # worth opening ahead of time.
 PORT="${NIXAMP_PORT:-4321}"
@@ -29,7 +32,7 @@ WANT_FIREWALL=auto
 while [ $# -gt 0 ]; do
   case "$1" in
     --cli-only) WANT_DESKTOP=no ;;
-    --desktop)  WANT_DESKTOP=yes ;;
+    --desktop)  WANT_DESKTOP=yes; DESKTOP_ASKED=yes ;;
     --no-firewall) WANT_FIREWALL=no ;;
     --port)     PORT="${2:?--port needs a value}"; shift ;;
     --version)  VERSION="${2:?--version needs a value}"; shift ;;
@@ -86,15 +89,38 @@ fi
 
 # --- which release ------------------------------------------------------------
 
+PINNED=no
+[ -z "$VERSION" ] || PINNED=yes
+
 if [ -z "$VERSION" ]; then
   VERSION=$(fetch "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)
   [ -n "$VERSION" ] || fail "could not determine the latest version. Pass --version, or see $SITE"
 fi
 
+# A release can be the CLI's alone, with the desktop builds to follow. The app
+# then comes from the newest release that has it, and the CLI is the latest
+# either way.
+DESKTOP_VERSION="$VERSION"
+if [ "$WANT_DESKTOP" = yes ] && [ "$PINNED" = no ] && [ -z "${NIXAMP_RELEASE_BASE:-}" ]; then
+  if [ "$OS" = linux ]; then
+    DESKTOP_OS=linux; DESKTOP_EXT="tar\\.gz"
+  else
+    DESKTOP_OS=mac; DESKTOP_EXT="zip"
+  fi
+  # nixamp.com knows. GitHub's API is the second choice: it answers an address
+  # 60 times an hour, and an office or a phone network shares one.
+  FOUND=$(fetch "$SITE/download/versions" 2>/dev/null | sed -n "s/^$DESKTOP_OS-$ARCH \([0-9][0-9.]*\)\$/\1/p" | head -n 1) || true
+  [ -n "$FOUND" ] || FOUND=$(fetch "https://api.github.com/repos/$REPO/releases?per_page=30" 2>/dev/null \
+    | grep -o "/download/v[0-9][0-9.]*/nixamp-[0-9][0-9.]*-$DESKTOP_OS-$ARCH\\.$DESKTOP_EXT" \
+    | sed 's|^/download/v\([^/]*\)/.*|\1|' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1) || true
+  [ -z "$FOUND" ] || DESKTOP_VERSION="$FOUND"
+fi
+
 # Overridable so the installer can be exercised against a local release
 # rather than only in production, which is the one place you cannot rehearse.
 BASE="${NIXAMP_RELEASE_BASE:-https://github.com/$REPO/releases/download/v$VERSION}"
+DESKTOP_BASE="${NIXAMP_RELEASE_BASE:-https://github.com/$REPO/releases/download/v$DESKTOP_VERSION}"
 SHARE="$PREFIX/share/nixamp"
 BIN="$PREFIX/bin"
 
@@ -128,17 +154,45 @@ PATHS="$BIN/nixamp
 $SHARE"
 METHOD=cli-tarball
 
+# --- the CLI bundle -----------------------------------------------------------
+#
+# Pure JavaScript, so one bundle runs everywhere a Node does. Fetched first and
+# for everybody: a desktop install gets it too, in place of the CLI the app was
+# packed with. That one is as old as the app and, up to and including 0.82.1, is
+# missing packages: the `nixamp` command stopped at its first import.
+ASSET="nixamp-cli-$VERSION.tar.gz"
+say "Downloading the CLI..."
+download "$BASE/$ASSET" "$WORK/cli.tar.gz" || fail "could not download $BASE/$ASSET"
+
+# Unpack it as the whole of directory $1.
+put_cli() {
+  rm -rf "$1"
+  mkdir -p "$1"
+  # --strip-components=1: the archive holds a single top-level directory.
+  tar -xzf "$WORK/cli.tar.gz" -C "$1" --strip-components=1
+}
+
 # --- the desktop app ----------------------------------------------------------
+
+# Somebody who has the desktop app and updates it is not left with a CLI in its
+# place because a download failed: nothing has been replaced yet, so say so.
+no_desktop() {
+  [ "$DESKTOP_ASKED" = no ] ||
+    fail "could not get the desktop app for $OS-$ARCH at $DESKTOP_VERSION; nothing was changed. Try again later, or pass --cli-only for the CLI alone."
+  say "  $1; installing the CLI only."
+  WANT_DESKTOP=no
+}
 
 if [ "$WANT_DESKTOP" = yes ]; then
   if [ "$OS" = linux ]; then
-    ASSET="nixamp-$VERSION-linux-$ARCH.tar.gz"
-    say "Downloading the desktop app..."
-    if download "$BASE/$ASSET" "$WORK/app.tar.gz"; then
+    ASSET="nixamp-$DESKTOP_VERSION-linux-$ARCH.tar.gz"
+    say "Downloading the desktop app ($DESKTOP_VERSION)..."
+    if download "$DESKTOP_BASE/$ASSET" "$WORK/app.tar.gz"; then
       rm -rf "$SHARE/app"
       mkdir -p "$SHARE/app"
       # --strip-components=1: the archive holds a single top-level directory.
       tar -xzf "$WORK/app.tar.gz" -C "$SHARE/app" --strip-components=1
+      put_cli "$SHARE/app/resources/cli"
       METHOD=linux-app
 
       # Electron needs a sandbox it is allowed to use. Where the SUID helper
@@ -188,24 +242,23 @@ DESKTOP
 $PREFIX/share/applications/nixamp.desktop
 $PREFIX/share/icons/hicolor/512x512/apps/nixamp.png"
     else
-      say "  the desktop app is not published for $OS-$ARCH at $VERSION; installing the CLI only."
-      WANT_DESKTOP=no
+      no_desktop "the desktop app is not published for $OS-$ARCH at $DESKTOP_VERSION"
     fi
 
   else
-    ASSET="nixamp-$VERSION-mac-$ARCH.zip"
-    say "Downloading the desktop app..."
-    if command -v unzip >/dev/null 2>&1 && download "$BASE/$ASSET" "$WORK/app.zip"; then
+    ASSET="nixamp-$DESKTOP_VERSION-mac-$ARCH.zip"
+    say "Downloading the desktop app ($DESKTOP_VERSION)..."
+    if command -v unzip >/dev/null 2>&1 && download "$DESKTOP_BASE/$ASSET" "$WORK/app.zip"; then
       APPS="$HOME/Applications"
       mkdir -p "$APPS"
       rm -rf "$APPS/nixamp.app"
       unzip -q "$WORK/app.zip" -d "$APPS"
+      put_cli "$APPS/nixamp.app/Contents/Resources/cli"
       METHOD=macos-app
       PATHS="$PATHS
 $APPS/nixamp.app"
     else
-      say "  the desktop app could not be installed; installing the CLI only."
-      WANT_DESKTOP=no
+      no_desktop "the desktop app could not be installed"
     fi
   fi
 fi
@@ -223,14 +276,7 @@ elif [ "$METHOD" = macos-app ]; then
   CLI_DIR="$HOME/Applications/nixamp.app/Contents/Resources/cli"
   RUNTIME="$HOME/Applications/nixamp.app/Contents/MacOS/nixamp"
 else
-  # Pure JavaScript, so one bundle runs everywhere a Node does.
-  ASSET="nixamp-cli-$VERSION.tar.gz"
-  say "Downloading the CLI..."
-  download "$BASE/$ASSET" "$WORK/cli.tar.gz" || fail "could not download $BASE/$ASSET"
-
-  rm -rf "$SHARE/cli"
-  mkdir -p "$SHARE/cli"
-  tar -xzf "$WORK/cli.tar.gz" -C "$SHARE/cli" --strip-components=1
+  put_cli "$SHARE/cli"
   CLI_DIR="$SHARE/cli"
   RUNTIME=""
 
