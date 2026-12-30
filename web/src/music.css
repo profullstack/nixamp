@@ -135,3 +135,15 @@ fieldset.alerts .phone input { flex: 1 1 180px; min-width: 0; padding: 8px; bord
 
 /* A phone: the header wraps instead of pushing the page sideways. */
 @media (max-width: 520px) { .top { flex-wrap: wrap; gap: 6px 12px; } .top nav { gap: 10px; min-width: 0; order: 3; flex-basis: 100%; } .who { max-width: 100%; margin-left: auto; } }
+
+/* The music as torrents, and the offer to be paid for seeding it. */
+.earn { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; justify-content: space-between; margin: 32px 0 0; padding: 16px 18px; border: 1px solid var(--green); border-radius: 12px; background: var(--card); }
+.earn > div { flex: 1 1 280px; }
+.earn h2 { margin: 0 0 4px; }
+.earn p { margin: 0; color: var(--muted); max-width: 62ch; }
+.torrent-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 12px; }
+.torrent-list li { min-width: 0; background: var(--card); border: 1px solid var(--edge); border-radius: 12px; padding: 14px; }
+.torrent-list strong { display: block; overflow-wrap: anywhere; }
+.torrent-list small, .torrent-list .hash span { color: var(--muted); }
+.torrent-list .hash { margin: 6px 0 0; font-size: .85rem; }
+.torrent-list code { overflow-wrap: anywhere; user-select: all; }

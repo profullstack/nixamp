@@ -14,12 +14,14 @@
  *   GET /api/v1/music                         the merged catalogue
  *   GET /api/v1/music/station/<server>/<id>   one public, listed station, as it is now
  *   GET /api/v1/music/station/<server>/<id>/<stream|state|events|now|art|lyrics|clock|listen.m3u>
+ *   GET /api/v1/music/torrents?artist=|genre=|station=   the music on a page as torrents (music-torrents.ts)
  *   GET /api/v1/music/file/<server>/<path>    a cover, portrait, profile, words or music video, through nixamp.com
  *   POST /api/v1/music/released               a server says an album or song landed: its followers hear
  */
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { memberProfile, musicPage, renderMusicPage, stationPage } from "./music-seo.ts";
+import { memberProfile, musicPage, renderMusicPage, stationPage, torrentSection } from "./music-seo.ts";
+import type { MusicTorrents, TorrentOffer, TorrentSubject } from "./music-torrents.ts";
 import { relayStation } from "./station-relay.ts";
 import { readMember } from "./label-profiles.ts";
 import { fileName, genreSlug, songBase } from "./ai-label.ts";
@@ -305,7 +307,7 @@ export async function musicPageFor(hub: MusicHub, path: string): Promise<string>
 const MEMBER_JSON = /^\/api\/v1\/music\/member\/([a-f0-9]{10})\/([a-f0-9]{10})\/([a-z0-9-]{1,40})\.json$/;
 
 export function isMusicPath(path: string): boolean {
-  return path === "/music" || path.startsWith("/music/") || path === "/api/v1/music" || FILE.test(path) || MEMBER_JSON.test(path) || STATION.test(path) || path === "/api/v1/music/released" || path === "/api/v1/music/veo";
+  return path === "/music" || path.startsWith("/music/") || path === "/api/v1/music" || path === "/api/v1/music/torrents" || FILE.test(path) || MEMBER_JSON.test(path) || STATION.test(path) || path === "/api/v1/music/released" || path === "/api/v1/music/veo";
 }
 
 export interface MusicRoutesContext {
@@ -316,10 +318,44 @@ export interface MusicRoutesContext {
   page: () => string | null;
   /** This site's public origin, for canonical and og: addresses (https://nixamp.com). */
   site?: string;
+  /** The label's music as torrents, with the offer to pay seeders. Absent: pages go without. */
+  torrents?: MusicTorrents;
   /** A server says something of its label landed; null when nobody may say so. */
   released?: (request: IncomingMessage, body: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
   /** Veo shots for a label server's videos: the month's spend (GET), a clip (POST); answers bytes or JSON. */
   veo?: (request: IncomingMessage) => Promise<{ status: number; body: unknown; video?: Buffer }>;
+}
+
+/** What a torrents question or a /music page is about, or null when it is about none of the music. */
+async function torrentSubject(hub: MusicHub, catalogue: HubCatalogue, ask: { artist?: string; album?: string; genre?: string; station?: string; all?: boolean }): Promise<TorrentSubject | null> {
+  if (ask.artist) {
+    const [server, key] = ask.artist.split("/");
+    const artist = catalogue.genres.flatMap((one) => one.artists).find((one) => one.server === server && one.key === key);
+    if (!artist) return null;
+    if (!ask.album) return { artist: artist.name };
+    const album = artist.albums.find((one) => one.key === ask.album);
+    return album ? { artist: artist.name, album: album.title } : null;
+  }
+  if (ask.all) return { all: true };
+  if (ask.genre) return { genre: ask.genre };
+  const at = /^([a-f0-9]{10})\/([a-z0-9]{10})$/.exec(ask.station ?? "");
+  const station = at ? (await hub.station(at[1]!, at[2]!)).station : null;
+  return station ? { station } : null;
+}
+
+async function torrentOffer(ctx: MusicRoutesContext, ask: Parameters<typeof torrentSubject>[2]): Promise<TorrentOffer | null> {
+  if (!ctx.torrents) return null;
+  const catalogue = await ctx.hub.catalogue();
+  const subject = await torrentSubject(ctx.hub, catalogue, ask);
+  return subject ? ctx.torrents.offer(catalogue, subject) : null;
+}
+
+/** For a page being written: whatever is known in 3 s, else the page goes out without it. */
+function torrentsSoon(ctx: MusicRoutesContext, ask: Parameters<typeof torrentSubject>[2]): Promise<TorrentOffer | null> {
+  return Promise.race([
+    torrentOffer(ctx, ask).catch(() => null),
+    new Promise<null>((done) => setTimeout(() => done(null), 3_000).unref?.()),
+  ]);
 }
 
 export async function handleMusicRoutes(request: IncomingMessage, response: ServerResponse, path: string, ctx: MusicRoutesContext): Promise<boolean> {
@@ -354,6 +390,13 @@ export async function handleMusicRoutes(request: IncomingMessage, response: Serv
   }
   if (path === "/api/v1/music") {
     ctx.json(response, 200, await ctx.hub.catalogue());
+    return true;
+  }
+  if (path === "/api/v1/music/torrents") {
+    const query = new URL(request.url ?? "/", "http://localhost").searchParams;
+    const offer = await torrentOffer(ctx, { artist: query.get("artist") ?? "", album: query.get("album") ?? "", genre: query.get("genre") ?? "", station: query.get("station") ?? "", all: query.get("all") === "1" }).catch(() => null);
+    if (offer) response.setHeader("cache-control", "public, max-age=300");
+    ctx.json(response, offer ? 200 : 404, offer ?? { error: "no torrents of that" });
     return true;
   }
   const played = STATION.exec(path);
@@ -449,6 +492,7 @@ export async function handleMusicRoutes(request: IncomingMessage, response: Serv
       new Promise<null>((done) => setTimeout(() => done(null), 3_000).unref?.()),
     ]).catch(() => null);
     const view = seen?.reached ? stationPage(seen.station, site) : null;
+    if (view && seen?.station) view.body += torrentSection(await torrentsSoon(ctx, { station: `${at[1]}/${at[2]}` }));
     response.writeHead(view?.status ?? 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
     response.end(method === "HEAD" ? undefined : view ? renderMusicPage(shell, view, `${site}${path.replace(/\/+$/, "")}`) : shell);
     return true;
@@ -464,6 +508,10 @@ export async function handleMusicRoutes(request: IncomingMessage, response: Serv
   const named = /^\/music\/(?:artist|album|member)\/([a-f0-9]{10})\//.exec(path)?.[1];
   const known = servers.size > 0 && (!named || servers.has(named));
   const view = catalogue && known ? musicPage(path, catalogue, site) : null;
+  const [kind, one = "", two = "", three = ""] = path.split("/").slice(2);
+  if (view?.status === 200 && (kind === "artist" || kind === "album")) view.body += torrentSection(await torrentsSoon(ctx, { artist: `${one}/${two}`, album: kind === "album" ? three : "" }));
+  if (view?.status === 200 && !kind) view.body += torrentSection(await torrentsSoon(ctx, { all: true }));
+  if (view?.status === 200 && kind === "genre") view.body += torrentSection(await torrentsSoon(ctx, { genre: one }));
   const html = view ? renderMusicPage(shell, view, `${site}${path.replace(/\/+$/, "") || "/music"}`) : shell;
   response.writeHead(view?.status ?? 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
   response.end(method === "HEAD" ? undefined : html);
